@@ -380,8 +380,78 @@ function parseHttpUri(uri: string): ParsedHubDraft {
   };
 }
 
+function stripInlineComment(raw: string): string {
+  // Remove inline # or ; comments preceded by whitespace so Base64 keys stay intact.
+  return raw.replace(/\s+[#;].*$/, '').trim();
+}
+
+function extractEndpointHost(endpoint: string): string {
+  const trimmed = endpoint.trim();
+  const ipv6 = /^\[([^\]]+)\](?::\d+)?$/.exec(trimmed);
+  if (ipv6) return ipv6[1];
+  const lastColon = trimmed.lastIndexOf(':');
+  if (lastColon !== -1 && trimmed.indexOf(':') === lastColon) {
+    return trimmed.slice(0, lastColon);
+  }
+  return trimmed;
+}
+
+function parseWireGuardUri(uri: string): ParsedHubDraft {
+  const normalized = uri.replace(/^(wireguard|wg):\/\//i, 'http://');
+  const url = new URL(normalized);
+  const p = url.searchParams;
+  const privateKey = safeDecodeComponent(url.username || p.get('privateKey') || p.get('privatekey') || '');
+  const host = url.hostname;
+  const port = parsePort(url.port, 51820);
+  const endpoint = host ? `${host.includes(':') ? `[${host}]` : host}:${port}` : '';
+  const peerPublicKey = p.get('publickey') ?? p.get('publicKey') ?? p.get('pbk') ?? '';
+  const presharedKey = p.get('presharedkey') ?? p.get('presharedKey') ?? p.get('psk') ?? '';
+  const address = p.get('address') ?? p.get('ip') ?? '10.0.0.2/32';
+  const dns = p.get('dns') ?? '1.1.1.1';
+  const mtu = Number(p.get('mtu')) || 1420;
+  const allowedIps = p.get('allowedips') ?? p.get('allowedIps') ?? '0.0.0.0/0,::/0';
+  const persistentKeepalive = Number(p.get('keepalive') ?? p.get('persistentkeepalive') ?? 25) || 0;
+  const remarks = safeDecodeComponent(url.hash.replace(/^#/, ''));
+
+  if (!privateKey && !peerPublicKey && !endpoint) {
+    throw new Error('WireGuard URI is missing private key, public key, or endpoint.');
+  }
+
+  const cfg: WireGuardConfig = {
+    privateKey,
+    address,
+    dns,
+    mtu,
+    peerPublicKey,
+    presharedKey,
+    endpoint,
+    allowedIps,
+    persistentKeepalive,
+  };
+
+  return {
+    type: 'wireguard',
+    label: sanitizeLabel(remarks, host ? `WireGuard ${host}` : 'WireGuard Tunnel'),
+    listen: '',
+    config: cfg,
+    sourceLine: uri,
+    summary: `${cfg.address || 'no addr'} · ${cfg.endpoint || 'no endpoint'}`,
+  };
+}
+
+function looksLikeWireGuardConf(text: string): boolean {
+  const clean = text.replace(/^\uFEFF/, '');
+  if (/\[\s*interface\s*\]/i.test(clean) || /\[\s*peer\s*\]/i.test(clean)) {
+    return true;
+  }
+  const hasPrivateKey = /^\s*privatekey\s*=/im.test(clean);
+  const hasPeerField = /^\s*(publickey|endpoint)\s*=/im.test(clean);
+  return hasPrivateKey && hasPeerField;
+}
+
 export function parseWireGuardConf(text: string): ParsedHubDraft {
   let section = '';
+  let peerCount = 0;
   const cfg: WireGuardConfig = {
     privateKey: '',
     address: '10.0.0.2/32',
@@ -393,40 +463,64 @@ export function parseWireGuardConf(text: string): ParsedHubDraft {
     allowedIps: '0.0.0.0/0,::/0',
     persistentKeepalive: 25,
   };
+  let listenPort = '';
   let label = '';
 
-  const lines = text.split(/\r?\n/);
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (line.startsWith('#') || line.startsWith(';')) {
-      const comment = line.replace(/^[#;]+\s*/, '').trim();
+    const trimmed = rawLine.replace(/^\uFEFF/, '').trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('#') || trimmed.startsWith(';')) {
+      const comment = trimmed.replace(/^[#;]+\s*/, '').trim();
       if (!label && comment && !comment.includes('=')) {
         label = comment;
       }
       continue;
     }
-    const secMatch = /^\[([a-zA-Z]+)\]$/.exec(line);
+
+    const line = stripInlineComment(trimmed);
+    if (!line) continue;
+
+    const secMatch = /^\[\s*([a-zA-Z]+)\s*\]$/.exec(line);
     if (secMatch) {
       section = secMatch[1].toLowerCase();
+      if (section === 'peer') {
+        peerCount += 1;
+      }
       continue;
     }
+
     const eqIdx = line.indexOf('=');
     if (eqIdx === -1) continue;
     const key = line.slice(0, eqIdx).trim().toLowerCase();
-    const val = line.slice(eqIdx + 1).trim();
+    const val = stripInlineComment(line.slice(eqIdx + 1));
 
-    if (section === 'interface') {
+    // Accept keys under [Interface]/[Peer], or infer section when headers were omitted.
+    if (section === 'interface' || (section === '' && (key === 'privatekey' || key === 'address' || key === 'dns' || key === 'mtu' || key === 'listenport'))) {
       if (key === 'privatekey') cfg.privateKey = val;
-      if (key === 'address') cfg.address = val;
-      if (key === 'dns') cfg.dns = val;
-      if (key === 'mtu') cfg.mtu = Number(val) || 1420;
-    } else if (section === 'peer') {
-      if (key === 'publickey') cfg.peerPublicKey = val;
-      if (key === 'presharedkey') cfg.presharedKey = val;
-      if (key === 'endpoint') cfg.endpoint = val;
-      if (key === 'allowedips') cfg.allowedIps = val;
-      if (key === 'persistentkeepalive') cfg.persistentKeepalive = Number(val) || 0;
+      else if (key === 'address') cfg.address = val;
+      else if (key === 'dns') cfg.dns = val;
+      else if (key === 'mtu') {
+        const parsedMtu = parseInt(val, 10);
+        if (Number.isFinite(parsedMtu) && parsedMtu > 0) cfg.mtu = parsedMtu;
+      } else if (key === 'listenport') {
+        const parsedPort = parseInt(val, 10);
+        if (Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535) {
+          listenPort = `0.0.0.0:${parsedPort}`;
+        }
+      }
+    } else if (section === 'peer' || (section === '' && (key === 'publickey' || key === 'presharedkey' || key === 'endpoint' || key === 'allowedips' || key === 'persistentkeepalive'))) {
+      // Keep the first peer's values if a file contains multiple [Peer] blocks.
+      if (peerCount <= 1) {
+        if (key === 'publickey') cfg.peerPublicKey = val;
+        else if (key === 'presharedkey') cfg.presharedKey = val;
+        else if (key === 'endpoint') cfg.endpoint = val;
+        else if (key === 'allowedips') cfg.allowedIps = val;
+        else if (key === 'persistentkeepalive') {
+          const parsedKeepalive = parseInt(val, 10);
+          cfg.persistentKeepalive = Number.isFinite(parsedKeepalive) && parsedKeepalive >= 0 ? parsedKeepalive : 0;
+        }
+      }
     }
   }
 
@@ -434,10 +528,11 @@ export function parseWireGuardConf(text: string): ParsedHubDraft {
     throw new Error('WireGuard config must include PrivateKey, PublicKey, or Endpoint.');
   }
 
+  const hostLabel = cfg.endpoint ? extractEndpointHost(cfg.endpoint) : '';
   return {
     type: 'wireguard',
-    label: sanitizeLabel(label, cfg.endpoint ? `WireGuard ${cfg.endpoint.split(':')[0]}` : 'WireGuard Tunnel'),
-    listen: '',
+    label: sanitizeLabel(label, hostLabel ? `WireGuard ${hostLabel}` : 'WireGuard Tunnel'),
+    listen: listenPort,
     config: cfg,
     sourceLine: '[Interface] ...',
     summary: `${cfg.address || 'no addr'} · ${cfg.endpoint || 'no endpoint'}`,
@@ -445,19 +540,19 @@ export function parseWireGuardConf(text: string): ParsedHubDraft {
 }
 
 function isKnownUriScheme(line: string): boolean {
-  return /^(vless|vmess|trojan|ss|socks5?|https?):\/\//i.test(line);
+  return /^(vless|vmess|trojan|ss|socks5?|https?|wireguard|wg):\/\//i.test(line);
 }
 
 function looksLikeBase64Subscription(text: string): boolean {
   const compact = text.trim().replace(/\s+/g, '');
-  if (compact.length < 16 || compact.includes('://') || compact.includes('[Interface]')) {
+  if (compact.length < 16 || compact.includes('://') || /\[\s*interface\s*\]/i.test(compact)) {
     return false;
   }
   return /^[A-Za-z0-9+/=_-]+$/.test(compact);
 }
 
 export function parseImportText(rawInput: string): ParseBatchResult {
-  const input = rawInput.trim();
+  const input = rawInput.replace(/^\uFEFF/, '').trim();
   if (!input) {
     return { items: [], errors: [], decodedSubscription: false };
   }
@@ -468,8 +563,8 @@ export function parseImportText(rawInput: string): ParseBatchResult {
   // Decode Base64-encoded subscription blobs automatically
   if (looksLikeBase64Subscription(input)) {
     try {
-      const decoded = base64ToUtf8(input);
-      if (decoded.includes('://') || /\[interface\]/i.test(decoded)) {
+      const decoded = base64ToUtf8(input).replace(/^\uFEFF/, '');
+      if (decoded.includes('://') || looksLikeWireGuardConf(decoded)) {
         content = decoded;
         decodedSubscription = true;
       }
@@ -481,25 +576,47 @@ export function parseImportText(rawInput: string): ParseBatchResult {
   const items: ParsedHubDraft[] = [];
   const errors: Array<{ line: string; message: string }> = [];
 
-  // Handle WireGuard .conf blocks (single or multiple concatenated)
-  if (/\[interface\]/i.test(content)) {
-    const blocks = content.split(/(?=\[interface\])/i).map((b) => b.trim()).filter(Boolean);
-    for (const block of blocks) {
-      if (!/\[interface\]/i.test(block)) {
-        // Also allow trailing URIs mixed in the same paste
-        for (const line of block.split(/\r?\n/)) {
-          const t = line.trim();
-          if (isKnownUriScheme(t)) {
-            parseSingleUriLine(t, items, errors);
+  // Handle WireGuard .conf blocks (single, multiple concatenated, or without [Interface] header)
+  if (looksLikeWireGuardConf(content)) {
+    if (/\[\s*interface\s*\]/i.test(content)) {
+      const blocks = content
+        .split(/(?=\[\s*interface\s*\])/i)
+        .map((b) => b.trim())
+        .filter(Boolean);
+      let pendingComment = '';
+      for (const block of blocks) {
+        if (!/\[\s*interface\s*\]/i.test(block)) {
+          const nonUriComments: string[] = [];
+          for (const line of block.split(/\r?\n/)) {
+            const t = line.trim();
+            if (isKnownUriScheme(t)) {
+              parseSingleUriLine(t, items, errors);
+            } else if (t.startsWith('#') || t.startsWith(';')) {
+              nonUriComments.push(t);
+            }
           }
+          if (nonUriComments.length > 0) {
+            pendingComment = nonUriComments.join('\n');
+          }
+          continue;
         }
-        continue;
+        try {
+          const fullBlock = pendingComment ? `${pendingComment}\n${block}` : block;
+          pendingComment = '';
+          items.push(parseWireGuardConf(fullBlock));
+        } catch (err) {
+          errors.push({
+            line: '[Interface] WireGuard block',
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
+    } else {
       try {
-        items.push(parseWireGuardConf(block));
+        items.push(parseWireGuardConf(content));
       } catch (err) {
         errors.push({
-          line: '[Interface] WireGuard block',
+          line: 'WireGuard configuration',
           message: err instanceof Error ? err.message : String(err),
         });
       }
@@ -538,10 +655,12 @@ function parseSingleUriLine(
       items.push(parseSocksUri(line));
     } else if (lower.startsWith('http://') || lower.startsWith('https://')) {
       items.push(parseHttpUri(line));
+    } else if (lower.startsWith('wireguard://') || lower.startsWith('wg://')) {
+      items.push(parseWireGuardUri(line));
     } else {
       errors.push({
         line: line.length > 56 ? `${line.slice(0, 56)}…` : line,
-        message: 'Unsupported format. Use vless://, vmess://, trojan://, ss://, socks://, http://, or WireGuard .conf.',
+        message: 'Unsupported format. Use vless://, vmess://, trojan://, ss://, socks://, http://, wireguard://, or WireGuard .conf.',
       });
     }
   } catch (err) {
@@ -749,7 +868,7 @@ export function exportHubShareUri(hub: HubNode): ExportShareResult {
         formatLabel: 'Share URI',
         isWireGuardConf: false,
         value: '',
-        reason: `${hub.type.toUpperCase()} Hubs are internal topology nodes and do not use standard share URIs. Use .nknot JSON export for the full chain.`,
+        reason: `${hub.type.toUpperCase()} Hubs are internal topology nodes and do not use standard share URIs. Use Chain YAML export for the full chain.`,
       };
   }
 }

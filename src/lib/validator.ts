@@ -264,7 +264,7 @@ export function validateTopology(doc: NknotDocument): ValidationReport {
           severity: 'warning',
           code: 'MISSING_FIELD',
           message: `Incomplete ${hub.type.toUpperCase()} settings on "${hub.id}"`,
-          detail: 'Server address and UUID should be populated before running nknotd.',
+          detail: 'Server address and UUID should be populated before starting the engine.',
           hubIds: [hub.id],
         });
       }

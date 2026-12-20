@@ -7,41 +7,56 @@ import { ImportUriModal } from './components/ImportUriModal';
 import { ShareHubModal } from './components/ShareHubModal';
 import { TopBar } from './components/TopBar';
 import { ValidationView } from './components/ValidationView';
-import { TOPOLOGY_PRESETS, createStarterDocument } from './lib/presets';
+import { exportChainToYaml, importChainFromYaml } from './lib/chainYaml';
+import { TOPOLOGY_PRESETS } from './lib/presets';
 import { PROTOCOL_MAP } from './lib/protocols';
 import { exportHubShareUri, type ParsedHubDraft } from './lib/shareUri';
 import {
-  clearActiveFileHandle,
-  getActiveFileName,
-  loadDraftFromStorage,
-  loadThemePreference,
-  openNknotFromDisk,
-  saveDraftToStorage,
-  saveNknotToDisk,
+  exportChainYamlToDisk,
+  openChainYamlFromDisk,
   saveThemePreference,
 } from './lib/storage';
+import { buildEdges, traceFromHub, validateTopology } from './lib/validator';
 import {
   isWailsRuntime,
+  wailsDeleteChain,
+  wailsDeleteHub,
   wailsGetEngineStatus,
+  wailsLoadWorkspace,
+  wailsSaveChain,
+  wailsSaveHub,
+  wailsSaveUserConfig,
   wailsStartEngine,
   wailsStopEngine,
 } from './lib/wailsBridge';
-import { buildEdges, traceFromHub, validateTopology } from './lib/validator';
-import { parseNknotJson, serializeToNknotJson } from './lib/yaml';
+import {
+  buildChainValidationDoc,
+  createStarterWorkspace,
+  findActiveHubConflicts,
+  getHubActiveChainMap,
+  loadWorkspaceFromLocalStorage,
+  materializeChainHubs,
+  saveWorkspaceToLocalStorage,
+  slugifyId,
+} from './lib/workspace';
 import type {
+  ChainDefinition,
+  ChainNodeLink,
   GraphEdge,
+  HubDefinition,
   HubNode,
   HubProtocolConfig,
   HubType,
-  NknotDocument,
   RouterConfig,
   ThemePreference,
+  UserConfig,
+  WorkspaceState,
   WorkspaceTab,
 } from './types/nknot';
 
 const MAX_HISTORY = 40;
 
-function generateUniqueId(hubs: HubNode[], type: HubType): string {
+function generateUniqueHubId(hubs: HubDefinition[], type: HubType): string {
   const existing = new Set(hubs.map((h) => h.id));
   const base = type === 'shadowsocks' ? 'ss' : type === 'wireguard' ? 'wg' : type;
   let counter = 1;
@@ -51,39 +66,172 @@ function generateUniqueId(hubs: HubNode[], type: HubType): string {
   return `${base}-${counter}`;
 }
 
+function generateUniqueChainId(chains: ChainDefinition[], baseName: string): string {
+  const existing = new Set(chains.map((c) => c.id));
+  const base = slugifyId(baseName, 'chain');
+  if (!existing.has(base)) return base;
+  let counter = 2;
+  while (existing.has(`${base}-${counter}`)) {
+    counter += 1;
+  }
+  return `${base}-${counter}`;
+}
+
 export default function App() {
-  const [doc, setDoc] = useState<NknotDocument>(() => loadDraftFromStorage() ?? createStarterDocument());
-  const [history, setHistory] = useState<NknotDocument[]>([]);
-  const [future, setFuture] = useState<NknotDocument[]>([]);
+  const [workspace, setWorkspace] = useState<WorkspaceState>(
+    () => loadWorkspaceFromLocalStorage() ?? createStarterWorkspace()
+  );
+  const [hydrated, setHydrated] = useState(false);
+  const [history, setHistory] = useState<WorkspaceState[]>([]);
+  const [future, setFuture] = useState<WorkspaceState[]>([]);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('canvas');
-  const [selectedHubId, setSelectedHubId] = useState<string | null>(() => {
-    const initial = loadDraftFromStorage() ?? createStarterDocument();
-    return initial.hubs[0]?.id ?? null;
-  });
+  const [selectedHubId, setSelectedHubId] = useState<string | null>(null);
   const [selectedEdgeKey, setSelectedEdgeKey] = useState<string | null>(null);
   const [traceStartId, setTraceStartId] = useState<string | null>(null);
-  const [activeFileName, setActiveFileName] = useState<string | null>(() => getActiveFileName());
   const [engineRunning, setEngineRunning] = useState(false);
   const [engineBusy, setEngineBusy] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [shareHubId, setShareHubId] = useState<string | null>(null);
-
-  const [themePreference, setThemePreference] = useState<ThemePreference>(() => loadThemePreference());
   const [toast, setToast] = useState<{ message: string; kind: 'ok' | 'error' } | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const chainImportInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const prevSnapshotRef = useRef<{
+    configJson: string;
+    hubs: Map<string, string>;
+    chains: Map<string, string>;
+  } | null>(null);
 
   const notify = useCallback((message: string, kind: 'ok' | 'error' = 'ok') => {
     setToast({ message, kind });
     if (toastTimerRef.current) {
       window.clearTimeout(toastTimerRef.current);
     }
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3500);
   }, []);
 
-  // Sync Tailwind v4 .dark class with system preference or manual override
+  // Load workspace from native ~/.nknot/ store on startup (inside Wails)
   useEffect(() => {
+    let active = true;
+    const boot = async () => {
+      if (isWailsRuntime()) {
+        try {
+          const snap = await wailsLoadWorkspace();
+          if (!active) return;
+          if (snap && (snap.chains.length > 0 || snap.hubs.length > 0)) {
+            const activeId =
+              snap.config.activeChainId &&
+              snap.chains.some((c) => c.id === snap.config.activeChainId)
+                ? snap.config.activeChainId
+                : snap.chains[0]?.id ?? '';
+            setWorkspace({
+              storePath: snap.storePath || '~/.nknot',
+              config: { ...snap.config, activeChainId: activeId },
+              hubs: snap.hubs,
+              chains: snap.chains,
+            });
+            setSelectedHubId(snap.chains[0]?.nodes[0]?.hubId ?? null);
+          } else {
+            // Seed starter workspace directly into ~/.nknot/
+            const starter = createStarterWorkspace();
+            starter.storePath = snap?.storePath || '~/.nknot';
+            await wailsSaveUserConfig(starter.config);
+            for (const h of starter.hubs) {
+              await wailsSaveHub(h);
+            }
+            for (const c of starter.chains) {
+              await wailsSaveChain(c);
+            }
+            if (!active) return;
+            setWorkspace(starter);
+            setSelectedHubId(starter.chains[0]?.nodes[0]?.hubId ?? null);
+          }
+        } catch (err) {
+          if (active) {
+            notify(
+              `Failed to load ~/.nknot/: ${err instanceof Error ? err.message : String(err)}`,
+              'error'
+            );
+          }
+        }
+      } else {
+        const local = loadWorkspaceFromLocalStorage() ?? createStarterWorkspace();
+        setSelectedHubId(
+          local.chains.find((c) => c.id === local.config.activeChainId)?.nodes[0]?.hubId ??
+            local.chains[0]?.nodes[0]?.hubId ??
+            null
+        );
+      }
+      if (active) setHydrated(true);
+    };
+    void boot();
+    return () => {
+      active = false;
+    };
+  }, [notify]);
+
+  // Auto-sync every change to ~/.nknot/ (native Wails) AND localStorage (browser preview)
+  useEffect(() => {
+    if (!hydrated) return;
+    saveWorkspaceToLocalStorage(workspace);
+
+    if (!isWailsRuntime()) return;
+
+    const nextConfigJson = JSON.stringify(workspace.config);
+    const nextHubs = new Map(workspace.hubs.map((h) => [h.id, JSON.stringify(h)]));
+    const nextChains = new Map(workspace.chains.map((c) => [c.id, JSON.stringify(c)]));
+
+    const prev = prevSnapshotRef.current;
+    prevSnapshotRef.current = {
+      configJson: nextConfigJson,
+      hubs: nextHubs,
+      chains: nextChains,
+    };
+    if (!prev) return;
+
+    const syncDisk = async () => {
+      try {
+        if (prev.configJson !== nextConfigJson) {
+          await wailsSaveUserConfig(workspace.config);
+        }
+        for (const [id] of prev.hubs) {
+          if (!nextHubs.has(id)) {
+            await wailsDeleteHub(id);
+          }
+        }
+        for (const h of workspace.hubs) {
+          if (prev.hubs.get(h.id) !== nextHubs.get(h.id)) {
+            await wailsSaveHub(h);
+          }
+        }
+        for (const [id] of prev.chains) {
+          if (!nextChains.has(id)) {
+            await wailsDeleteChain(id);
+          }
+        }
+        for (const c of workspace.chains) {
+          if (prev.chains.get(c.id) !== nextChains.get(c.id)) {
+            await wailsSaveChain(c);
+          }
+        }
+      } catch (err) {
+        notify(
+          `Sync error: ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      }
+    };
+
+    const timer = window.setTimeout(() => {
+      void syncDisk();
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [workspace, hydrated, notify]);
+
+  // Sync Tailwind v4 .dark class with nknot.config theme preference
+  useEffect(() => {
+    const themePreference = workspace.config.theme;
     saveThemePreference(themePreference);
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
 
@@ -98,50 +246,35 @@ export default function App() {
       mq.addEventListener('change', apply);
       return () => mq.removeEventListener('change', apply);
     }
-  }, [themePreference]);
+  }, [workspace.config.theme]);
 
-  // Persist local draft automatically so refreshes never lose work
-  useEffect(() => {
-    saveDraftToStorage(doc);
-  }, [doc]);
+  const currentChain = useMemo(() => {
+    return (
+      workspace.chains.find((c) => c.id === workspace.config.activeChainId) ??
+      workspace.chains[0] ??
+      null
+    );
+  }, [workspace.chains, workspace.config.activeChainId]);
 
-  const commitDoc = useCallback(
-    (updater: (prev: NknotDocument) => NknotDocument) => {
-      setDoc((prev) => {
-        const next = updater(prev);
-        if (next === prev) return prev;
-        setHistory((h) => [...h.slice(-(MAX_HISTORY - 1)), prev]);
-        setFuture([]);
-        return { ...next, updatedAt: new Date().toISOString() };
-      });
-    },
-    []
+  const activeChainByHub = useMemo(
+    () => getHubActiveChainMap(workspace.chains),
+    [workspace.chains]
   );
 
-  const handleUndo = useCallback(() => {
-    setHistory((h) => {
-      if (h.length === 0) return h;
-      const previous = h[h.length - 1];
-      setFuture((f) => [doc, ...f.slice(0, MAX_HISTORY - 1)]);
-      setDoc(previous);
-      return h.slice(0, -1);
-    });
-  }, [doc]);
+  const canvasHubs = useMemo(
+    () => materializeChainHubs(currentChain, workspace.hubs),
+    [currentChain, workspace.hubs]
+  );
 
-  const handleRedo = useCallback(() => {
-    setFuture((f) => {
-      if (f.length === 0) return f;
-      const next = f[0];
-      setHistory((h) => [...h.slice(-(MAX_HISTORY - 1)), doc]);
-      setDoc(next);
-      return f.slice(1);
-    });
-  }, [doc]);
+  const validationDoc = useMemo(
+    () => buildChainValidationDoc(currentChain, workspace.hubs, workspace.config),
+    [currentChain, workspace.hubs, workspace.config]
+  );
 
-  const validation = useMemo(() => validateTopology(doc), [doc]);
+  const validation = useMemo(() => validateTopology(validationDoc), [validationDoc]);
 
   const traceState = useMemo(() => {
-    if (!traceStartId || !doc.hubs.some((h) => h.id === traceStartId)) {
+    if (!traceStartId || !canvasHubs.some((h) => h.id === traceStartId)) {
       return {
         activeStartId: null,
         nodeIds: [] as string[],
@@ -150,7 +283,7 @@ export default function App() {
         endedAt: null as string | null,
       };
     }
-    const result = traceFromHub(doc.hubs, traceStartId);
+    const result = traceFromHub(canvasHubs, traceStartId);
     return {
       activeStartId: traceStartId,
       nodeIds: result.nodeIds,
@@ -158,15 +291,201 @@ export default function App() {
       hasCycle: result.hasCycle,
       endedAt: result.endedAt,
     };
-  }, [doc.hubs, traceStartId]);
+  }, [canvasHubs, traceStartId]);
 
-  const handleAddHubAt = useCallback(
+  const commitWorkspace = useCallback(
+    (updater: (prev: WorkspaceState) => WorkspaceState, recordHistory = true) => {
+      setWorkspace((prev) => {
+        const next = updater(prev);
+        if (next === prev) return prev;
+        if (recordHistory) {
+          setHistory((h) => [...h.slice(-(MAX_HISTORY - 1)), prev]);
+          setFuture([]);
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const updateCurrentChain = useCallback(
+    (updater: (chain: ChainDefinition) => ChainDefinition, recordHistory = true) => {
+      commitWorkspace((prev) => {
+        const targetId = prev.config.activeChainId || prev.chains[0]?.id;
+        if (!targetId) return prev;
+        return {
+          ...prev,
+          chains: prev.chains.map((c) =>
+            c.id === targetId
+              ? { ...updater(c), updatedAt: new Date().toISOString() }
+              : c
+          ),
+        };
+      }, recordHistory);
+    },
+    [commitWorkspace]
+  );
+
+  const handleUndo = useCallback(() => {
+    setHistory((h) => {
+      if (h.length === 0) return h;
+      const previous = h[h.length - 1];
+      setFuture((f) => [workspace, ...f.slice(0, MAX_HISTORY - 1)]);
+      setWorkspace(previous);
+      return h.slice(0, -1);
+    });
+  }, [workspace]);
+
+  const handleRedo = useCallback(() => {
+    setFuture((f) => {
+      if (f.length === 0) return f;
+      const next = f[0];
+      setHistory((h) => [...h.slice(-(MAX_HISTORY - 1)), workspace]);
+      setWorkspace(next);
+      return f.slice(1);
+    });
+  }, [workspace]);
+
+  const handleUpdateUserConfig = useCallback(
+    (patch: Partial<Pick<UserConfig, 'theme' | 'targetPlatform'>>) => {
+      commitWorkspace(
+        (prev) => ({
+          ...prev,
+          config: {
+            ...prev.config,
+            ...patch,
+            updatedAt: new Date().toISOString(),
+          },
+        }),
+        false
+      );
+    },
+    [commitWorkspace]
+  );
+
+  const handleSelectChain = useCallback(
+    (chainId: string) => {
+      commitWorkspace(
+        (prev) => ({
+          ...prev,
+          config: {
+            ...prev.config,
+            activeChainId: chainId,
+            updatedAt: new Date().toISOString(),
+          },
+        }),
+        false
+      );
+      const nextChain = workspace.chains.find((c) => c.id === chainId);
+      setSelectedHubId(nextChain?.nodes[0]?.hubId ?? null);
+      setSelectedEdgeKey(null);
+      setTraceStartId(null);
+    },
+    [commitWorkspace, workspace.chains]
+  );
+
+  const handleCreateChain = useCallback(() => {
+    const id = generateUniqueChainId(workspace.chains, `chain-${workspace.chains.length + 1}`);
+    const newChain: ChainDefinition = {
+      id,
+      name: `Chain ${workspace.chains.length + 1}`,
+      description: '',
+      active: false,
+      nodes: [],
+      updatedAt: new Date().toISOString(),
+    };
+    commitWorkspace((prev) => ({
+      ...prev,
+      chains: [...prev.chains, newChain],
+      config: {
+        ...prev.config,
+        activeChainId: id,
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+    setSelectedHubId(null);
+    setSelectedEdgeKey(null);
+    setTraceStartId(null);
+    notify(`Created chain "${newChain.name}" in ~/.nknot/chains/${id}.json`);
+  }, [workspace.chains, commitWorkspace, notify]);
+
+  const handleDeleteChain = useCallback(
+    (chainId: string) => {
+      if (workspace.chains.length <= 1) {
+        notify('Keep at least one chain in ~/.nknot/chains/.', 'error');
+        return;
+      }
+      const target = workspace.chains.find((c) => c.id === chainId);
+      commitWorkspace((prev) => {
+        const remaining = prev.chains.filter((c) => c.id !== chainId);
+        const nextActiveId =
+          prev.config.activeChainId === chainId
+            ? remaining[0]?.id ?? ''
+            : prev.config.activeChainId;
+        return {
+          ...prev,
+          chains: remaining,
+          config: {
+            ...prev.config,
+            activeChainId: nextActiveId,
+            updatedAt: new Date().toISOString(),
+          },
+        };
+      });
+      setSelectedHubId(null);
+      setSelectedEdgeKey(null);
+      notify(`Deleted chain "${target?.name ?? chainId}".`);
+    },
+    [workspace.chains, commitWorkspace, notify]
+  );
+
+  const handleToggleChainActive = useCallback(
+    (chainId: string) => {
+      const target = workspace.chains.find((c) => c.id === chainId);
+      if (!target) return;
+
+      if (target.active) {
+        commitWorkspace((prev) => ({
+          ...prev,
+          chains: prev.chains.map((c) =>
+            c.id === chainId ? { ...c, active: false, updatedAt: new Date().toISOString() } : c
+          ),
+        }));
+        notify(`Deactivated chain "${target.name}".`);
+        return;
+      }
+
+      const conflicts = findActiveHubConflicts(
+        { ...target, active: true },
+        workspace.chains
+      );
+      if (conflicts.length > 0) {
+        const first = conflicts[0];
+        notify(
+          `Cannot activate "${target.name}": Hub "${first.hubId}" is already active in "${first.chainName}". Each Hub can be active in only one chain.`,
+          'error'
+        );
+        return;
+      }
+
+      commitWorkspace((prev) => ({
+        ...prev,
+        chains: prev.chains.map((c) =>
+          c.id === chainId ? { ...c, active: true, updatedAt: new Date().toISOString() } : c
+        ),
+      }));
+      notify(`Activated chain "${target.name}".`);
+    },
+    [workspace.chains, commitWorkspace, notify]
+  );
+
+  const handleAddNewHubAt = useCallback(
     (type: HubType, x: number, y: number) => {
+      if (!currentChain) return;
       const meta = PROTOCOL_MAP[type];
       let createdId = '';
-      commitDoc((prev) => {
-        createdId = generateUniqueId(prev.hubs, type);
-        // Avoid duplicate default listener ports automatically
+      commitWorkspace((prev) => {
+        createdId = generateUniqueHubId(prev.hubs, type);
         let defaultListen = meta.defaultListen;
         if (defaultListen) {
           const used = new Set(prev.hubs.map((h) => h.listen.trim()));
@@ -177,124 +496,273 @@ export default function App() {
             defaultListen = `${host}:${port}`;
           }
         }
-        const node: HubNode = {
+        const hubDef: HubDefinition = {
           id: createdId,
           type,
           label: meta.name,
           listen: defaultListen,
-          next: '',
-          position: { x, y },
           config: meta.createDefaultConfig(),
         };
-        return { ...prev, hubs: [...prev.hubs, node] };
+        const nodeLink: ChainNodeLink = {
+          hubId: createdId,
+          next: '',
+          position: { x, y },
+        };
+        return {
+          ...prev,
+          hubs: [...prev.hubs, hubDef],
+          chains: prev.chains.map((c) =>
+            c.id === currentChain.id
+              ? { ...c, nodes: [...c.nodes, nodeLink], updatedAt: new Date().toISOString() }
+              : c
+          ),
+        };
       });
       if (createdId) {
         setSelectedHubId(createdId);
         setSelectedEdgeKey(null);
       }
     },
-    [commitDoc]
+    [currentChain, commitWorkspace]
   );
 
-  const handleAddHubFromPalette = useCallback(
-    (type: HubType) => {
-      const offset = (doc.hubs.length % 5) * 40;
-      handleAddHubAt(type, 160 + offset, 120 + offset);
+  const handleAddExistingHubAt = useCallback(
+    (hubId: string, x: number, y: number) => {
+      if (!currentChain) return;
+      if (currentChain.nodes.some((n) => n.hubId === hubId)) {
+        setSelectedHubId(hubId);
+        return;
+      }
+      const activeOwner = activeChainByHub.get(hubId);
+      if (currentChain.active && activeOwner && activeOwner.id !== currentChain.id) {
+        notify(
+          `Hub "${hubId}" is already active in "${activeOwner.name}". Deactivate one chain first (each Hub can be active in only one chain).`,
+          'error'
+        );
+        return;
+      }
+      updateCurrentChain((c) => ({
+        ...c,
+        nodes: [...c.nodes, { hubId, next: '', position: { x, y } }],
+      }));
+      setSelectedHubId(hubId);
+      setSelectedEdgeKey(null);
+      notify(`Added "${hubId}" to chain "${currentChain.name}".`);
     },
-    [doc.hubs.length, handleAddHubAt]
+    [currentChain, activeChainByHub, updateCurrentChain, notify]
+  );
+
+  const handleDeleteSavedHub = useCallback(
+    (hubId: string) => {
+      commitWorkspace((prev) => ({
+        ...prev,
+        hubs: prev.hubs.filter((h) => h.id !== hubId),
+        chains: prev.chains.map((c) => ({
+          ...c,
+          nodes: c.nodes
+            .filter((n) => n.hubId !== hubId)
+            .map((n) => {
+              const nextRuleTargets = n.routerRuleTargets
+                ? Object.fromEntries(
+                    Object.entries(n.routerRuleTargets).map(([rk, tv]) => [
+                      rk,
+                      tv === hubId ? '' : tv,
+                    ])
+                  )
+                : undefined;
+              return {
+                ...n,
+                next: n.next === hubId ? '' : n.next,
+                routerDefaultTarget:
+                  n.routerDefaultTarget === hubId ? '' : n.routerDefaultTarget,
+                ...(nextRuleTargets ? { routerRuleTargets: nextRuleTargets } : {}),
+              };
+            }),
+          updatedAt: new Date().toISOString(),
+        })),
+      }));
+      if (selectedHubId === hubId) setSelectedHubId(null);
+      if (traceStartId === hubId) setTraceStartId(null);
+      notify(`Deleted hub "${hubId}" from ~/.nknot/hubs/.`);
+    },
+    [commitWorkspace, selectedHubId, traceStartId, notify]
   );
 
   const handleMoveHub = useCallback(
     (id: string, x: number, y: number, commit: boolean) => {
-      if (commit) {
-        setDoc((prev) => ({
-          ...prev,
-          updatedAt: new Date().toISOString(),
-          hubs: prev.hubs.map((h) => (h.id === id ? { ...h, position: { x, y } } : h)),
-        }));
-      } else {
-        setDoc((prev) => ({
-          ...prev,
-          hubs: prev.hubs.map((h) => (h.id === id ? { ...h, position: { x, y } } : h)),
-        }));
-      }
+      updateCurrentChain(
+        (c) => ({
+          ...c,
+          nodes: c.nodes.map((n) => (n.hubId === id ? { ...n, position: { x, y } } : n)),
+        }),
+        commit
+      );
     },
-    []
+    [updateCurrentChain]
   );
 
   const handleConnect = useCallback(
     (fromId: string, toId: string) => {
       if (fromId === toId) return;
-      commitDoc((prev) => ({
-        ...prev,
-        hubs: prev.hubs.map((h) => {
-          if (h.id !== fromId) return h;
-          if (h.type === 'direct') return h;
-          if (h.type === 'router') {
-            const rc = h.config as RouterConfig;
-            if (!rc.defaultTarget) {
-              return { ...h, config: { ...rc, defaultTarget: toId } };
-            }
-            return {
-              ...h,
-              config: {
-                ...rc,
-                rules: [
-                  ...rc.rules,
-                  {
-                    id: `rule-${Date.now().toString(36)}`,
-                    matchType: 'domain_suffix',
-                    pattern: '.example.org',
-                    target: toId,
-                  },
-                ],
-              },
-            };
-          }
-          return { ...h, next: toId };
-        }),
-      }));
+      const fromDef = workspace.hubs.find((h) => h.id === fromId);
+      if (!fromDef || fromDef.type === 'direct') return;
+
+      if (fromDef.type === 'router') {
+        const rc = fromDef.config as RouterConfig;
+        if (!rc.defaultTarget) {
+          commitWorkspace((prev) => ({
+            ...prev,
+            hubs: prev.hubs.map((h) =>
+              h.id === fromId ? { ...h, config: { ...rc, defaultTarget: toId } } : h
+            ),
+            chains: prev.chains.map((c) =>
+              c.id === currentChain?.id
+                ? {
+                    ...c,
+                    nodes: c.nodes.map((n) =>
+                      n.hubId === fromId ? { ...n, routerDefaultTarget: toId } : n
+                    ),
+                    updatedAt: new Date().toISOString(),
+                  }
+                : c
+            ),
+          }));
+        } else {
+          const ruleId = `rule-${Date.now().toString(36)}`;
+          commitWorkspace((prev) => ({
+            ...prev,
+            hubs: prev.hubs.map((h) =>
+              h.id === fromId
+                ? {
+                    ...h,
+                    config: {
+                      ...rc,
+                      rules: [
+                        ...rc.rules,
+                        { id: ruleId, matchType: 'domain_suffix', pattern: '.example.org', target: toId },
+                      ],
+                    },
+                  }
+                : h
+            ),
+            chains: prev.chains.map((c) =>
+              c.id === currentChain?.id
+                ? {
+                    ...c,
+                    nodes: c.nodes.map((n) =>
+                      n.hubId === fromId
+                        ? {
+                            ...n,
+                            routerRuleTargets: { ...(n.routerRuleTargets ?? {}), [ruleId]: toId },
+                          }
+                        : n
+                    ),
+                    updatedAt: new Date().toISOString(),
+                  }
+                : c
+            ),
+          }));
+        }
+      } else {
+        updateCurrentChain((c) => ({
+          ...c,
+          nodes: c.nodes.map((n) => (n.hubId === fromId ? { ...n, next: toId } : n)),
+        }));
+      }
       notify(`Connected ${fromId} → ${toId}`);
     },
-    [commitDoc, notify]
+    [workspace.hubs, currentChain?.id, commitWorkspace, updateCurrentChain, notify]
   );
 
   const handleDeleteEdge = useCallback(
     (edge: GraphEdge) => {
-      commitDoc((prev) => ({
-        ...prev,
-        hubs: prev.hubs.map((h) => {
-          if (h.id !== edge.from) return h;
-          if (h.type === 'router') {
-            const rc = h.config as RouterConfig;
-            if (edge.kind === 'default') {
-              return { ...h, config: { ...rc, defaultTarget: '' } };
-            }
-            return {
-              ...h,
-              config: {
-                ...rc,
-                rules: rc.rules.map((r) => (r.id === edge.ruleId ? { ...r, target: '' } : r)),
-              },
-            };
-          }
-          return h.next === edge.to ? { ...h, next: '' } : h;
-        }),
-      }));
+      const fromDef = workspace.hubs.find((h) => h.id === edge.from);
+      if (fromDef?.type === 'router') {
+        const rc = fromDef.config as RouterConfig;
+        if (edge.kind === 'default') {
+          updateCurrentChain((c) => ({
+            ...c,
+            nodes: c.nodes.map((n) =>
+              n.hubId === edge.from ? { ...n, routerDefaultTarget: '' } : n
+            ),
+          }));
+        } else if (edge.ruleId) {
+          const rId = edge.ruleId;
+          commitWorkspace((prev) => ({
+            ...prev,
+            hubs: prev.hubs.map((h) =>
+              h.id === edge.from
+                ? {
+                    ...h,
+                    config: {
+                      ...rc,
+                      rules: rc.rules.map((r) => (r.id === rId ? { ...r, target: '' } : r)),
+                    },
+                  }
+                : h
+            ),
+            chains: prev.chains.map((c) =>
+              c.id === currentChain?.id
+                ? {
+                    ...c,
+                    nodes: c.nodes.map((n) =>
+                      n.hubId === edge.from
+                        ? {
+                            ...n,
+                            routerRuleTargets: { ...(n.routerRuleTargets ?? {}), [rId]: '' },
+                          }
+                        : n
+                    ),
+                    updatedAt: new Date().toISOString(),
+                  }
+                : c
+            ),
+          }));
+        }
+      } else {
+        updateCurrentChain((c) => ({
+          ...c,
+          nodes: c.nodes.map((n) =>
+            n.hubId === edge.from && n.next === edge.to ? { ...n, next: '' } : n
+          ),
+        }));
+      }
       setSelectedEdgeKey(null);
       notify(`Disconnected ${edge.from} → ${edge.to}`);
     },
-    [commitDoc, notify]
+    [workspace.hubs, currentChain?.id, commitWorkspace, updateCurrentChain, notify]
   );
 
   const handleUpdateHub = useCallback(
     (id: string, patch: Partial<HubNode>) => {
-      commitDoc((prev) => ({
-        ...prev,
-        hubs: prev.hubs.map((h) => (h.id === id ? { ...h, ...patch } : h)),
-      }));
+      commitWorkspace((prev) => {
+        const nextHubs = prev.hubs.map((h) => {
+          if (h.id !== id) return h;
+          return {
+            ...h,
+            ...(patch.label !== undefined ? { label: patch.label } : {}),
+            ...(patch.listen !== undefined ? { listen: patch.listen } : {}),
+            ...(patch.config !== undefined ? { config: patch.config } : {}),
+          };
+        });
+        const nextChains =
+          patch.next !== undefined
+            ? prev.chains.map((c) =>
+                c.id === prev.config.activeChainId
+                  ? {
+                      ...c,
+                      nodes: c.nodes.map((n) =>
+                        n.hubId === id ? { ...n, next: patch.next! } : n
+                      ),
+                      updatedAt: new Date().toISOString(),
+                    }
+                  : c
+              )
+            : prev.chains;
+        return { ...prev, hubs: nextHubs, chains: nextChains };
+      });
     },
-    [commitDoc]
+    [commitWorkspace]
   );
 
   const handleRenameHub = useCallback(
@@ -305,167 +773,294 @@ export default function App() {
         notify('Hub ID may only contain letters, numbers, hyphens, and underscores.', 'error');
         return { error: 'Invalid characters.' };
       }
-      if (doc.hubs.some((h) => h.id === cleaned && h.id !== oldId)) {
-        notify(`A Hub with ID "${cleaned}" already exists.`, 'error');
+      if (workspace.hubs.some((h) => h.id === cleaned && h.id !== oldId)) {
+        notify(`A Hub with ID "${cleaned}" already exists in ~/.nknot/hubs/.`, 'error');
         return { error: 'Duplicate ID.' };
       }
-      commitDoc((prev) => ({
+      commitWorkspace((prev) => ({
         ...prev,
         hubs: prev.hubs.map((h) => {
           const updatedId = h.id === oldId ? cleaned : h.id;
-          const updatedNext = h.next === oldId ? cleaned : h.next;
           if (h.type === 'router') {
             const rc = h.config as RouterConfig;
             return {
               ...h,
               id: updatedId,
-              next: updatedNext,
               config: {
                 defaultTarget: rc.defaultTarget === oldId ? cleaned : rc.defaultTarget,
                 rules: rc.rules.map((r) => (r.target === oldId ? { ...r, target: cleaned } : r)),
               },
             };
           }
-          return { ...h, id: updatedId, next: updatedNext };
+          return { ...h, id: updatedId };
         }),
+        chains: prev.chains.map((c) => ({
+          ...c,
+          nodes: c.nodes.map((n) => ({
+            ...n,
+            hubId: n.hubId === oldId ? cleaned : n.hubId,
+            next: n.next === oldId ? cleaned : n.next,
+            routerDefaultTarget:
+              n.routerDefaultTarget === oldId ? cleaned : n.routerDefaultTarget,
+            ...(n.routerRuleTargets
+              ? {
+                  routerRuleTargets: Object.fromEntries(
+                    Object.entries(n.routerRuleTargets).map(([rk, tv]) => [
+                      rk,
+                      tv === oldId ? cleaned : tv,
+                    ])
+                  ),
+                }
+              : {}),
+          })),
+          updatedAt: new Date().toISOString(),
+        })),
       }));
       setSelectedHubId(cleaned);
       if (traceStartId === oldId) setTraceStartId(cleaned);
       return {};
     },
-    [doc.hubs, commitDoc, notify, traceStartId]
+    [workspace.hubs, commitWorkspace, notify, traceStartId]
   );
 
   const handleUpdateConfig = useCallback(
     (id: string, nextConfig: HubProtocolConfig) => {
-      commitDoc((prev) => ({
-        ...prev,
-        hubs: prev.hubs.map((h) => (h.id === id ? { ...h, config: nextConfig } : h)),
-      }));
+      commitWorkspace((prev) => {
+        const nextHubs = prev.hubs.map((h) => (h.id === id ? { ...h, config: nextConfig } : h));
+        const target = prev.hubs.find((h) => h.id === id);
+        if (target?.type !== 'router') {
+          return { ...prev, hubs: nextHubs };
+        }
+        const rc = nextConfig as RouterConfig;
+        const ruleTargets: Record<string, string> = {};
+        for (const r of rc.rules) {
+          ruleTargets[r.id] = r.target;
+        }
+        return {
+          ...prev,
+          hubs: nextHubs,
+          chains: prev.chains.map((c) =>
+            c.id === prev.config.activeChainId
+              ? {
+                  ...c,
+                  nodes: c.nodes.map((n) =>
+                    n.hubId === id
+                      ? {
+                          ...n,
+                          routerDefaultTarget: rc.defaultTarget,
+                          routerRuleTargets: ruleTargets,
+                        }
+                      : n
+                  ),
+                  updatedAt: new Date().toISOString(),
+                }
+              : c
+          ),
+        };
+      });
     },
-    [commitDoc]
+    [commitWorkspace]
   );
 
   const handleDuplicateHub = useCallback(
     (id: string) => {
-      const src = doc.hubs.find((h) => h.id === id);
-      if (!src) return;
-      const newId = generateUniqueId(doc.hubs, src.type);
-      const clone: HubNode = {
-        ...src,
+      const srcDef = workspace.hubs.find((h) => h.id === id);
+      const srcNode = currentChain?.nodes.find((n) => n.hubId === id);
+      if (!srcDef || !srcNode || !currentChain) return;
+      const newId = generateUniqueHubId(workspace.hubs, srcDef.type);
+      const cloneDef: HubDefinition = {
+        ...srcDef,
         id: newId,
-        label: `${src.label} Copy`,
+        label: `${srcDef.label} Copy`,
         listen: '',
-        position: { x: src.position.x + 32, y: src.position.y + 40 },
-        config: JSON.parse(JSON.stringify(src.config)),
+        config: JSON.parse(JSON.stringify(srcDef.config)) as HubProtocolConfig,
       };
-      commitDoc((prev) => ({ ...prev, hubs: [...prev.hubs, clone] }));
+      const cloneLink: ChainNodeLink = {
+        hubId: newId,
+        next: '',
+        position: { x: srcNode.position.x + 32, y: srcNode.position.y + 40 },
+      };
+      commitWorkspace((prev) => ({
+        ...prev,
+        hubs: [...prev.hubs, cloneDef],
+        chains: prev.chains.map((c) =>
+          c.id === currentChain.id
+            ? { ...c, nodes: [...c.nodes, cloneLink], updatedAt: new Date().toISOString() }
+            : c
+        ),
+      }));
       setSelectedHubId(newId);
-      notify(`Cloned ${src.id} as ${newId}`);
+      notify(`Cloned ${id} as ${newId}`);
     },
-    [doc.hubs, commitDoc, notify]
+    [workspace.hubs, currentChain, commitWorkspace, notify]
   );
 
-  const handleDeleteHub = useCallback(
+  const handleRemoveHubFromChain = useCallback(
     (id: string) => {
-      commitDoc((prev) => ({
-        ...prev,
-        hubs: prev.hubs
-          .filter((h) => h.id !== id)
-          .map((h) => {
-            if (h.type === 'router') {
-              const rc = h.config as RouterConfig;
-              return {
-                ...h,
-                config: {
-                  defaultTarget: rc.defaultTarget === id ? '' : rc.defaultTarget,
-                  rules: rc.rules.map((r) => (r.target === id ? { ...r, target: '' } : r)),
-                },
-              };
-            }
-            return h.next === id ? { ...h, next: '' } : h;
-          }),
+      updateCurrentChain((c) => ({
+        ...c,
+        nodes: c.nodes
+          .filter((n) => n.hubId !== id)
+          .map((n) => ({
+            ...n,
+            next: n.next === id ? '' : n.next,
+            routerDefaultTarget: n.routerDefaultTarget === id ? '' : n.routerDefaultTarget,
+          })),
       }));
       if (selectedHubId === id) setSelectedHubId(null);
       if (traceStartId === id) setTraceStartId(null);
-      notify(`Removed Hub ${id}`);
+      notify(`Removed "${id}" from chain (kept in ~/.nknot/hubs/).`);
     },
-    [commitDoc, selectedHubId, traceStartId, notify]
+    [updateCurrentChain, selectedHubId, traceStartId, notify]
   );
 
   const handleLoadPreset = useCallback(
     (presetId: string) => {
       const preset = TOPOLOGY_PRESETS.find((p) => p.id === presetId);
       if (!preset) return;
-      const next = preset.build();
-      clearActiveFileHandle();
-      setActiveFileName(null);
-      commitDoc(() => next);
-      setSelectedHubId(next.hubs[0]?.id ?? null);
+      const doc = preset.build();
+      const chainId = generateUniqueChainId(workspace.chains, doc.name);
+      const addedHubs: HubDefinition[] = [];
+      const hubIdMap = new Map<string, string>();
+      const workingHubs = [...workspace.hubs];
+
+      for (const h of doc.hubs) {
+        const finalId = workingHubs.some((x) => x.id === h.id)
+          ? generateUniqueHubId(workingHubs, h.type)
+          : h.id;
+        hubIdMap.set(h.id, finalId);
+        const def: HubDefinition = {
+          id: finalId,
+          type: h.type,
+          label: h.label,
+          listen: h.listen,
+          config: h.config,
+        };
+        workingHubs.push(def);
+        addedHubs.push(def);
+      }
+
+      const nodes: ChainNodeLink[] = doc.hubs.map((h) => ({
+        hubId: hubIdMap.get(h.id)!,
+        next: h.next ? hubIdMap.get(h.next) ?? '' : '',
+        position: { ...h.position },
+      }));
+
+      const newChain: ChainDefinition = {
+        id: chainId,
+        name: preset.name,
+        description: preset.description,
+        active: false,
+        nodes,
+        updatedAt: new Date().toISOString(),
+      };
+
+      commitWorkspace((prev) => ({
+        ...prev,
+        hubs: [...prev.hubs, ...addedHubs],
+        chains: [...prev.chains, newChain],
+        config: {
+          ...prev.config,
+          activeChainId: chainId,
+          updatedAt: new Date().toISOString(),
+        },
+      }));
+      setSelectedHubId(nodes[0]?.hubId ?? null);
       setSelectedEdgeKey(null);
       setTraceStartId(null);
-      notify(`Loaded template: ${preset.name}`);
+      notify(`Created chain from template: ${preset.name}`);
     },
-    [commitDoc, notify]
+    [workspace.chains, workspace.hubs, commitWorkspace, notify]
   );
 
   const handleClearCanvas = useCallback(() => {
-    commitDoc((prev) => ({ ...prev, hubs: [] }));
+    updateCurrentChain((c) => ({ ...c, nodes: [] }));
     setSelectedHubId(null);
     setSelectedEdgeKey(null);
     setTraceStartId(null);
-    notify('Canvas cleared.');
-  }, [commitDoc, notify]);
+    notify('Cleared links from current chain (hubs remain in ~/.nknot/hubs/).');
+  }, [updateCurrentChain, notify]);
 
-  const handleSaveFile = useCallback(async () => {
-    const res = await saveNknotToDisk(doc);
+  const handleExportChainYaml = useCallback(async () => {
+    if (!currentChain) return;
+    const yamlContent = exportChainToYaml(currentChain, workspace.hubs);
+    const res = await exportChainYamlToDisk(currentChain.id, yamlContent);
     if (res.cancelled) return;
-    setActiveFileName(res.filename);
-    if (res.method === 'wails' || res.method === 'fs-api') {
-      notify(`Saved directly to ${res.filename}`);
-    } else {
-      notify(`Downloaded ${res.filename}`);
-    }
-  }, [doc, notify]);
+    notify(`Exported single-file chain YAML: ${res.filename}`);
+  }, [currentChain, workspace.hubs, notify]);
 
-  const handleOpenFile = useCallback(async () => {
-    const res = await openNknotFromDisk();
-    if (res.cancelled) return;
-    if (res.error === 'FALLBACK_INPUT') {
-      fileInputRef.current?.click();
-      return;
-    }
-    if (res.error) {
-      notify(res.error, 'error');
-      return;
-    }
-    if (res.doc) {
-      commitDoc(() => res.doc!);
-      setActiveFileName(res.filename ?? null);
-      setSelectedHubId(res.doc.hubs[0]?.id ?? null);
+  const applyImportedChainYaml = useCallback(
+    (yamlText: string, sourceLabel: string) => {
+      const parsed = importChainFromYaml(yamlText);
+      if (parsed.error || !parsed.chain || !parsed.hubs) {
+        notify(parsed.error ?? 'Could not parse chain YAML.', 'error');
+        return;
+      }
+
+      const incomingHubs = parsed.hubs;
+      const incomingChain = parsed.chain;
+
+      // Ensure unique chain ID if one with the same ID already exists.
+      const finalChainId = generateUniqueChainId(workspace.chains, incomingChain.id);
+      const nextChain: ChainDefinition = {
+        ...incomingChain,
+        id: finalChainId,
+        active: false,
+      };
+
+      // Upsert all embedded hubs into ~/.nknot/hubs/
+      const mergedMap = new Map(workspace.hubs.map((h) => [h.id, h]));
+      for (const h of incomingHubs) {
+        mergedMap.set(h.id, h);
+      }
+
+      const conflicts = findActiveHubConflicts(
+        { ...nextChain, active: true },
+        workspace.chains
+      );
+
+      commitWorkspace((prev) => ({
+        ...prev,
+        hubs: Array.from(mergedMap.values()),
+        chains: [...prev.chains, nextChain],
+        config: {
+          ...prev.config,
+          activeChainId: finalChainId,
+          updatedAt: new Date().toISOString(),
+        },
+      }));
+
+      setSelectedHubId(nextChain.nodes[0]?.hubId ?? null);
       setSelectedEdgeKey(null);
       setTraceStartId(null);
-      notify(`Opened ${res.filename ?? '.nknot file'}`);
-    }
-  }, [commitDoc, notify]);
+      setActiveTab('canvas');
+      notify(
+        conflicts.length > 0
+          ? `Imported "${nextChain.name}" (${incomingHubs.length} hubs) from ${sourceLabel} as inactive (hub already active elsewhere).`
+          : `Imported chain "${nextChain.name}" (${incomingHubs.length} hubs) from ${sourceLabel}.`
+      );
+    },
+    [workspace.chains, workspace.hubs, commitWorkspace, notify]
+  );
 
-  const handleFallbackFileInput = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImportChainYaml = useCallback(async () => {
+    const res = await openChainYamlFromDisk();
+    if (res.cancelled) return;
+    if (res.fallbackInput) {
+      chainImportInputRef.current?.click();
+      return;
+    }
+    if (res.content) {
+      applyImportedChainYaml(res.content, res.filename ?? 'YAML');
+    }
+  }, [applyImportedChainYaml]);
+
+  const handleBrowserChainYamlInput = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     const text = await file.text();
-    const res = parseNknotJson(text);
-    if (res.error || !res.doc) {
-      notify(res.error ?? 'Could not parse .nknot file.', 'error');
-      return;
-    }
-    clearActiveFileHandle();
-    setActiveFileName(file.name);
-    commitDoc(() => res.doc!);
-    setSelectedHubId(res.doc.hubs[0]?.id ?? null);
-    setSelectedEdgeKey(null);
-    setTraceStartId(null);
-    notify(`Loaded ${file.name}`);
+    applyImportedChainYaml(text, file.name);
   };
 
   // Global keyboard shortcuts
@@ -478,12 +1073,6 @@ export default function App() {
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable);
-
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        void handleSaveFile();
-        return;
-      }
 
       if (inInput) return;
 
@@ -499,10 +1088,10 @@ export default function App() {
 
       if (activeTab === 'canvas' && (e.key === 'Delete' || e.key === 'Backspace')) {
         if (selectedEdgeKey) {
-          const edge = buildEdges(doc.hubs).find((ed) => ed.key === selectedEdgeKey);
+          const edge = buildEdges(canvasHubs).find((ed) => ed.key === selectedEdgeKey);
           if (edge) handleDeleteEdge(edge);
         } else if (selectedHubId) {
-          handleDeleteHub(selectedHubId);
+          handleRemoveHubFromChain(selectedHubId);
         }
       }
     };
@@ -511,14 +1100,13 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeTab,
-    doc.hubs,
+    canvasHubs,
     selectedEdgeKey,
     selectedHubId,
-    handleSaveFile,
     handleUndo,
     handleRedo,
     handleDeleteEdge,
-    handleDeleteHub,
+    handleRemoveHubFromChain,
   ]);
 
   const handleToggleEngine = useCallback(async () => {
@@ -544,18 +1132,17 @@ export default function App() {
           );
           return;
         }
-        await wailsStartEngine(serializeToNknotJson(doc));
+        await wailsStartEngine();
         setEngineRunning(true);
-        notify('Started embedded Nknot Hub engine.');
+        notify('Started embedded Nknot Hub engine from active chains.');
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setEngineBusy(false);
     }
-  }, [doc, engineRunning, notify, validation.errorCount]);
+  }, [engineRunning, notify, validation.errorCount]);
 
-  // Keep engine status synchronized inside the Wails desktop shell
   useEffect(() => {
     if (!isWailsRuntime()) return;
     let active = true;
@@ -573,16 +1160,18 @@ export default function App() {
     };
   }, []);
 
-  const selectedHub = doc.hubs.find((h) => h.id === selectedHubId) ?? null;
+  const selectedHub = canvasHubs.find((h) => h.id === selectedHubId) ?? null;
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <input
-        ref={fileInputRef}
+        ref={chainImportInputRef}
         type="file"
-        accept=".nknot,.json,application/json"
+        accept=".yaml,.yml,application/x-yaml,text/yaml"
         className="hidden"
-        onChange={handleFallbackFileInput}
+        onChange={(e) => {
+          void handleBrowserChainYamlInput(e);
+        }}
       />
 
       <TopBar
@@ -599,29 +1188,52 @@ export default function App() {
       <main className="flex-1 flex min-h-0 overflow-hidden">
         {activeTab === 'canvas' ? (
           <>
-            <HubPalette onAddHub={handleAddHubFromPalette} />
+            <HubPalette
+              savedHubs={workspace.hubs}
+              currentChain={currentChain}
+              activeChainByHub={activeChainByHub}
+              onAddNewHub={(type) => {
+                const offset = (canvasHubs.length % 5) * 40;
+                handleAddNewHubAt(type, 160 + offset, 120 + offset);
+              }}
+              onAddExistingHub={(hubId) => {
+                const offset = (canvasHubs.length % 5) * 40;
+                handleAddExistingHubAt(hubId, 160 + offset, 120 + offset);
+              }}
+              onDeleteSavedHub={handleDeleteSavedHub}
+            />
             <HubCanvas
-              hubs={doc.hubs}
+              chains={workspace.chains}
+              currentChain={currentChain}
+              hubs={canvasHubs}
               selectedHubId={selectedHubId}
               selectedEdgeKey={selectedEdgeKey}
               traceState={traceState}
               validation={validation}
-              themePreference={themePreference}
-              activeFileName={activeFileName}
+              themePreference={workspace.config.theme}
               canUndo={history.length > 0}
               canRedo={future.length > 0}
+              onSelectChain={handleSelectChain}
+              onCreateChain={handleCreateChain}
+              onDeleteChain={handleDeleteChain}
+              onToggleChainActive={handleToggleChainActive}
               onSelectHub={setSelectedHubId}
               onSelectEdge={setSelectedEdgeKey}
               onMoveHub={handleMoveHub}
-              onDropNewHub={handleAddHubAt}
+              onDropNewHub={handleAddNewHubAt}
+              onDropExistingHub={handleAddExistingHubAt}
               onConnect={handleConnect}
               onDeleteEdge={handleDeleteEdge}
               onTraceFrom={setTraceStartId}
-              onOpenFile={handleOpenFile}
-              onSaveFile={handleSaveFile}
+              onImportChainYaml={() => {
+                void handleImportChainYaml();
+              }}
+              onExportChainYaml={() => {
+                void handleExportChainYaml();
+              }}
               onOpenImportUri={() => setImportModalOpen(true)}
               onCopyShareUri={async (id) => {
-                const target = doc.hubs.find((h) => h.id === id);
+                const target = canvasHubs.find((h) => h.id === id);
                 if (!target) return;
                 const res = exportHubShareUri(target);
                 if (!res.supported) {
@@ -638,29 +1250,29 @@ export default function App() {
               }}
               onOpenShareQr={(id) => setShareHubId(id)}
               onDuplicateHub={handleDuplicateHub}
-              onDeleteHub={handleDeleteHub}
+              onDeleteHub={handleRemoveHubFromChain}
               onLoadPreset={handleLoadPreset}
               onUndo={handleUndo}
               onRedo={handleRedo}
               onClearCanvas={handleClearCanvas}
-              onThemeChange={setThemePreference}
+              onThemeChange={(theme: ThemePreference) => handleUpdateUserConfig({ theme })}
               onOpenValidation={() => setActiveTab('validation')}
             />
             <HubInspector
               hub={selectedHub}
-              allHubs={doc.hubs}
+              allHubs={canvasHubs}
               onClose={() => setSelectedHubId(null)}
               onUpdateHub={handleUpdateHub}
               onRenameHub={handleRenameHub}
               onUpdateConfig={handleUpdateConfig}
               onDuplicateHub={handleDuplicateHub}
-              onDeleteHub={handleDeleteHub}
+              onDeleteHub={handleRemoveHubFromChain}
               onTraceFrom={(id) => {
                 setTraceStartId(id);
                 notify(`Tracing chain starting at ${id}`);
               }}
               onCopyShareUri={async (id) => {
-                const target = doc.hubs.find((h) => h.id === id);
+                const target = canvasHubs.find((h) => h.id === id);
                 if (!target) return;
                 const res = exportHubShareUri(target);
                 if (!res.supported) {
@@ -682,7 +1294,7 @@ export default function App() {
 
         {activeTab === 'validation' ? (
           <ValidationView
-            hubs={doc.hubs}
+            hubs={canvasHubs}
             report={validation}
             onJumpToHub={(id) => {
               setSelectedHubId(id);
@@ -693,62 +1305,85 @@ export default function App() {
 
         {activeTab === 'config' ? (
           <ConfigView
-            doc={doc}
-            onUpdateMeta={(patch) =>
-              commitDoc((prev) => ({ ...prev, ...patch }))
-            }
-            onApplyJsonDocument={(nextDoc) => {
-              commitDoc(() => nextDoc);
-              setSelectedHubId(nextDoc.hubs[0]?.id ?? null);
-              setSelectedEdgeKey(null);
+            storePath={workspace.storePath}
+            userConfig={workspace.config}
+            chains={workspace.chains}
+            currentChain={currentChain}
+            hubs={workspace.hubs}
+            activeChainByHub={activeChainByHub}
+            onUpdateUserConfig={handleUpdateUserConfig}
+            onUpdateChainMeta={(chainId, patch) => {
+              commitWorkspace((prev) => ({
+                ...prev,
+                chains: prev.chains.map((c) =>
+                  c.id === chainId
+                    ? { ...c, ...patch, updatedAt: new Date().toISOString() }
+                    : c
+                ),
+              }));
+            }}
+            onImportChainYaml={() => {
+              void handleImportChainYaml();
+            }}
+            onExportChainYaml={() => {
+              void handleExportChainYaml();
             }}
             onNotify={notify}
           />
         ) : null}
       </main>
 
-      {/* Import URI & WireGuard modal */}
       <ImportUriModal
         open={importModalOpen}
         onClose={() => setImportModalOpen(false)}
         onNotify={notify}
         onImport={(items: ParsedHubDraft[]) => {
           let firstCreatedId = '';
-          commitDoc((prev) => {
-            const existing = [...prev.hubs];
-            const usedIds = new Set(existing.map((h) => h.id));
+          commitWorkspace((prev) => {
+            const workingHubs = [...prev.hubs];
+            const chainId = prev.config.activeChainId || prev.chains[0]?.id;
+            const targetChain = prev.chains.find((c) => c.id === chainId);
             const maxY =
-              existing.length > 0
-                ? Math.max(...existing.map((h) => h.position.y)) + 168
+              targetChain && targetChain.nodes.length > 0
+                ? Math.max(...targetChain.nodes.map((n) => n.position.y)) + 168
                 : 120;
-            const added: HubNode[] = items.map((item, idx) => {
-              const base =
-                item.type === 'shadowsocks'
-                  ? 'ss'
-                  : item.type === 'wireguard'
-                    ? 'wg'
-                    : item.type;
-              let counter = 1;
-              while (usedIds.has(`${base}-${counter}`)) counter += 1;
-              const id = `${base}-${counter}`;
-              usedIds.add(id);
-              if (idx === 0) firstCreatedId = id;
-              const col = idx % 3;
-              const row = Math.floor(idx / 3);
-              return {
+
+            const addedLinks: ChainNodeLink[] = items.map((item, idx) => {
+              const id = generateUniqueHubId(workingHubs, item.type);
+              const def: HubDefinition = {
                 id,
                 type: item.type,
                 label: item.label,
                 listen: item.listen,
+                config: item.config,
+              };
+              workingHubs.push(def);
+              if (idx === 0) firstCreatedId = id;
+              const col = idx % 3;
+              const row = Math.floor(idx / 3);
+              return {
+                hubId: id,
                 next: '',
                 position: {
                   x: 80 + col * 300,
                   y: maxY + row * 152,
                 },
-                config: item.config,
               };
             });
-            return { ...prev, hubs: [...existing, ...added] };
+
+            return {
+              ...prev,
+              hubs: workingHubs,
+              chains: prev.chains.map((c) =>
+                c.id === chainId
+                  ? {
+                      ...c,
+                      nodes: [...c.nodes, ...addedLinks],
+                      updatedAt: new Date().toISOString(),
+                    }
+                  : c
+              ),
+            };
           });
           if (firstCreatedId) {
             setSelectedHubId(firstCreatedId);
@@ -756,24 +1391,22 @@ export default function App() {
             setActiveTab('canvas');
           }
           notify(
-            `Imported ${items.length} ${items.length === 1 ? 'Hub' : 'Hubs'} onto the canvas.`
+            `Imported ${items.length} ${items.length === 1 ? 'Hub' : 'Hubs'} into ~/.nknot/hubs/ and added to the current chain.`
           );
         }}
       />
 
-      {/* Share URI & QR Code modal */}
       <ShareHubModal
-        hub={doc.hubs.find((h) => h.id === shareHubId) ?? null}
+        hub={canvasHubs.find((h) => h.id === shareHubId) ?? null}
         onClose={() => setShareHubId(null)}
         onNotify={notify}
       />
 
-      {/* Transient toast confirmation */}
       {toast ? (
         <div
           role="status"
           aria-live="polite"
-          className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg text-xs font-medium shadow-lg border transition-opacity ${
+          className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg text-xs font-medium shadow-lg border transition-opacity max-w-lg text-center ${
             toast.kind === 'error'
               ? 'bg-red-600 text-white border-red-700'
               : 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-800 dark:border-slate-200'

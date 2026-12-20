@@ -1,7 +1,8 @@
-import { AlertCircle, ClipboardPaste, Plus, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { AlertCircle, ClipboardPaste, FileUp, Plus, X } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
 import { PROTOCOL_MAP } from '../lib/protocols';
 import { parseImportText, type ParsedHubDraft } from '../lib/shareUri';
+import { wailsOpenTextFile } from '../lib/wailsBridge';
 
 interface ImportUriModalProps {
   open: boolean;
@@ -12,6 +13,8 @@ interface ImportUriModalProps {
 
 export function ImportUriModal({ open, onClose, onImport, onNotify }: ImportUriModalProps) {
   const [text, setText] = useState('');
+  const [draggingFile, setDraggingFile] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const result = useMemo(() => parseImportText(text), [text]);
 
@@ -26,7 +29,43 @@ export function ImportUriModal({ open, onClose, onImport, onNotify }: ImportUriM
       }
       setText(clip);
     } catch {
-      onNotify('Clipboard permission denied. Paste manually into the text area.', 'error');
+      onNotify('Clipboard permission denied. Paste manually or load a .conf file.', 'error');
+    }
+  };
+
+  const handleLoadFile = async () => {
+    const native = await wailsOpenTextFile('Import WireGuard .conf or URI List', '*.conf;*.wg;*.txt');
+    if (native) {
+      if (native.cancelled) return;
+      setText(native.content);
+      onNotify(`Loaded ${native.filename}`);
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handleBrowserFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const content = await file.text();
+    setText(content);
+    onNotify(`Loaded ${file.name}`);
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDraggingFile(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      const content = await file.text();
+      setText(content);
+      onNotify(`Loaded ${file.name}`);
+      return;
+    }
+    const droppedText = e.dataTransfer.getData('text/plain');
+    if (droppedText) {
+      setText(droppedText);
     }
   };
 
@@ -45,6 +84,16 @@ export function ImportUriModal({ open, onClose, onImport, onNotify }: ImportUriM
       aria-labelledby="import-uri-title"
       onClick={onClose}
     >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".conf,.wg,.txt,text/plain"
+        className="hidden"
+        onChange={(e) => {
+          void handleBrowserFile(e);
+        }}
+      />
+
       <div
         className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl overflow-hidden flex flex-col max-h-[88vh]"
         onClick={(e) => e.stopPropagation()}
@@ -55,10 +104,10 @@ export function ImportUriModal({ open, onClose, onImport, onNotify }: ImportUriM
               id="import-uri-title"
               className="text-base font-semibold text-slate-900 dark:text-slate-100"
             >
-              Import Share URIs or WireGuard Config
+              Import Hub URIs or WireGuard .conf
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Supports vless://, vmess://, trojan://, ss://, socks://, http://, Base64 subscriptions, and WireGuard .conf text.
+              Supports vless://, vmess://, trojan://, ss://, socks://, http://, wireguard://, Base64 subscriptions, and WireGuard .conf files.
             </p>
           </div>
           <button
@@ -72,31 +121,57 @@ export function ImportUriModal({ open, onClose, onImport, onNotify }: ImportUriM
         </div>
 
         <div className="p-5 space-y-4 overflow-y-auto flex-1">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor="import-uri-textarea"
               className="text-xs font-medium text-slate-700 dark:text-slate-300"
             >
-              Paste one URI per line, a Base64 subscription, or a WireGuard .conf block
+              Paste URIs / WireGuard .conf, or drop a .conf file below
             </label>
-            <button
-              type="button"
-              onClick={handlePasteClipboard}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <ClipboardPaste className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Paste clipboard</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  void handleLoadFile();
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md whitespace-nowrap cursor-pointer"
+              >
+                <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Load .conf file</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void handlePasteClipboard();
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 rounded-md whitespace-nowrap cursor-pointer"
+              >
+                <ClipboardPaste className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Paste clipboard</span>
+              </button>
+            </div>
           </div>
 
           <textarea
             id="import-uri-textarea"
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder={`vless://uuid@example.com:443?security=reality&type=tcp&sni=www.cloudflare.com&pbk=KEY#My-VLESS\nvmess://eyJ2IjoiMiIsInBzIjoiTm9kZSIsImFkZCI6ImV4YW1wbGUuY29tIiwicG9ydCI6IjQ0MyJ9\nss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388#My-SS`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDraggingFile(true);
+            }}
+            onDragLeave={() => setDraggingFile(false)}
+            onDrop={(e) => {
+              void handleDrop(e);
+            }}
+            placeholder={`[Interface]\nPrivateKey = YOUR_PRIVATE_KEY\nAddress = 10.0.0.2/32\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = SERVER_PUBLIC_KEY\nEndpoint = vpn.example.com:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n\n— or paste vless://, vmess://, trojan://, ss://, wireguard:// URIs —`}
             spellCheck={false}
-            rows={7}
-            className="w-full p-3 font-mono text-xs leading-5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 resize-y"
+            rows={8}
+            className={`w-full p-3 font-mono text-xs leading-5 bg-slate-50 dark:bg-slate-950 border rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 resize-y transition-colors ${
+              draggingFile
+                ? 'border-blue-500 ring-2 ring-blue-500/30'
+                : 'border-slate-200 dark:border-slate-800'
+            }`}
           />
 
           {result.decodedSubscription ? (
@@ -108,7 +183,7 @@ export function ImportUriModal({ open, onClose, onImport, onNotify }: ImportUriM
           {result.items.length > 0 ? (
             <div className="space-y-2">
               <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                Ready to add ({result.items.length}{' '}
+                Ready to add to ~/.nknot/hubs/ ({result.items.length}{' '}
                 {result.items.length === 1 ? 'Hub' : 'Hubs'})
               </div>
               <div className="border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-100 dark:divide-slate-800 max-h-48 overflow-y-auto">
@@ -135,7 +210,7 @@ export function ImportUriModal({ open, onClose, onImport, onNotify }: ImportUriM
             <div className="space-y-1.5">
               <div className="text-xs font-medium text-red-700 dark:text-red-400 flex items-center gap-1.5">
                 <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Could not parse {result.errors.length} line(s)</span>
+                <span>Could not parse {result.errors.length} item(s)</span>
               </div>
               <div className="border border-red-200 dark:border-red-900/70 bg-red-50/70 dark:bg-red-950/30 rounded-lg divide-y divide-red-100 dark:divide-red-900/50 max-h-36 overflow-y-auto">
                 {result.errors.map((err, idx) => (

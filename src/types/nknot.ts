@@ -177,6 +177,54 @@ export interface NknotDocument {
   updatedAt: string;
 }
 
+/** Stored in ~/.nknot/nknot.config — user preferences only. */
+export interface UserConfig {
+  schemaVersion: '1.0';
+  theme: ThemePreference;
+  activeChainId: string;
+  targetPlatform: 'darwin/arm64' | 'darwin/amd64' | 'linux/amd64' | 'linux/arm64' | 'windows/amd64';
+  updatedAt: string;
+}
+
+/** Stored in ~/.nknot/hubs/<id>.json — reusable hub definition without chain wiring. */
+export interface HubDefinition {
+  id: string;
+  type: HubType;
+  label: string;
+  listen: string;
+  config: HubProtocolConfig;
+}
+
+/** A hub placement and its outbound wiring inside a chain. */
+export interface ChainNodeLink {
+  hubId: string;
+  next: string;
+  position: {
+    x: number;
+    y: number;
+  };
+  routerDefaultTarget?: string;
+  routerRuleTargets?: Record<string, string>;
+}
+
+/** Stored in ~/.nknot/chains/<id>.json — defines how hubs connect together. */
+export interface ChainDefinition {
+  id: string;
+  name: string;
+  description: string;
+  active: boolean;
+  nodes: ChainNodeLink[];
+  updatedAt: string;
+}
+
+/** Complete synchronized workspace loaded from ~/.nknot/. */
+export interface WorkspaceState {
+  storePath: string;
+  config: UserConfig;
+  hubs: HubDefinition[];
+  chains: ChainDefinition[];
+}
+
 export type ValidationSeverity = 'error' | 'warning' | 'info';
 
 export interface ValidationIssue {

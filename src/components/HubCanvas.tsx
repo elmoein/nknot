@@ -3,7 +3,7 @@ import {
   CheckCircle2,
   ClipboardPaste,
   Copy,
-  FolderOpen,
+  Download,
   Maximize2,
   Monitor,
   Moon,
@@ -11,11 +11,11 @@ import {
   QrCode,
   Redo2,
   Route,
-  Save,
   Share2,
   Sun,
   Trash2,
   Undo2,
+  Upload,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -25,6 +25,7 @@ import { PROTOCOL_MAP, getProtocolSummaryLine } from '../lib/protocols';
 import { SHAREABLE_HUB_TYPES } from '../lib/shareUri';
 import { buildEdges } from '../lib/validator';
 import type {
+  ChainDefinition,
   GraphEdge,
   HubNode,
   HubType,
@@ -37,6 +38,8 @@ const NODE_HEIGHT = 112;
 const PORT_Y_OFFSET = 56;
 
 interface HubCanvasProps {
+  chains: ChainDefinition[];
+  currentChain: ChainDefinition | null;
   hubs: HubNode[];
   selectedHubId: string | null;
   selectedEdgeKey: string | null;
@@ -49,18 +52,22 @@ interface HubCanvasProps {
   };
   validation: ValidationReport;
   themePreference: ThemePreference;
-  activeFileName: string | null;
   canUndo: boolean;
   canRedo: boolean;
+  onSelectChain: (chainId: string) => void;
+  onCreateChain: () => void;
+  onDeleteChain: (chainId: string) => void;
+  onToggleChainActive: (chainId: string) => void;
   onSelectHub: (id: string | null) => void;
   onSelectEdge: (key: string | null) => void;
   onMoveHub: (id: string, x: number, y: number, commit: boolean) => void;
   onDropNewHub: (type: HubType, x: number, y: number) => void;
+  onDropExistingHub: (hubId: string, x: number, y: number) => void;
   onConnect: (fromId: string, toId: string) => void;
   onDeleteEdge: (edge: GraphEdge) => void;
   onTraceFrom: (hubId: string | null) => void;
-  onOpenFile: () => void;
-  onSaveFile: () => void;
+  onImportChainYaml: () => void;
+  onExportChainYaml: () => void;
   onOpenImportUri: () => void;
   onCopyShareUri: (hubId: string) => void;
   onOpenShareQr: (hubId: string) => void;
@@ -86,24 +93,30 @@ function makeBezierPath(x1: number, y1: number, x2: number, y2: number): string 
 }
 
 export function HubCanvas({
+  chains,
+  currentChain,
   hubs,
   selectedHubId,
   selectedEdgeKey,
   traceState,
   validation,
   themePreference,
-  activeFileName,
   canUndo,
   canRedo,
+  onSelectChain,
+  onCreateChain,
+  onDeleteChain,
+  onToggleChainActive,
   onSelectHub,
   onSelectEdge,
   onMoveHub,
   onDropNewHub,
+  onDropExistingHub,
   onConnect,
   onDeleteEdge,
   onTraceFrom,
-  onOpenFile,
-  onSaveFile,
+  onImportChainYaml,
+  onExportChainYaml,
   onOpenImportUri,
   onCopyShareUri,
   onOpenShareQr,
@@ -119,6 +132,7 @@ export function HubCanvas({
   const containerRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<ViewState>({ x: 40, y: 20, scale: 1 });
   const [presetsOpen, setPresetsOpen] = useState(false);
+  const [chainsOpen, setChainsOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<{
     hubId: string;
     x: number;
@@ -249,14 +263,17 @@ export function HubCanvas({
 
   const handleCanvasDrop = (e: React.DragEvent) => {
     e.preventDefault();
+    const pt = toCanvasCoords(e.clientX, e.clientY);
+    const x = Math.round((pt.x - NODE_WIDTH / 2) / 8) * 8;
+    const y = Math.round((pt.y - NODE_HEIGHT / 2) / 8) * 8;
+    const existingHubId = e.dataTransfer.getData('application/x-nknot-hub-id');
+    if (existingHubId) {
+      onDropExistingHub(existingHubId, x, y);
+      return;
+    }
     const type = e.dataTransfer.getData('application/x-nknot-hub-type') as HubType;
     if (!type || !PROTOCOL_MAP[type]) return;
-    const pt = toCanvasCoords(e.clientX, e.clientY);
-    onDropNewHub(
-      type,
-      Math.round((pt.x - NODE_WIDTH / 2) / 8) * 8,
-      Math.round((pt.y - NODE_HEIGHT / 2) / 8) * 8
-    );
+    onDropNewHub(type, x, y);
   };
 
   const selectedEdgeObj = edges.find((e) => e.key === selectedEdgeKey) ?? null;
@@ -266,24 +283,132 @@ export function HubCanvas({
       {/* Workspace Toolbar */}
       <div className="h-11 shrink-0 px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-4">
         <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
+          {/* Chain switcher */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setChainsOpen((v) => !v)}
+              className="inline-flex items-center gap-2 px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+              title="Switch or manage chains in ~/.nknot/chains/"
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  currentChain?.active ? 'bg-emerald-500' : 'bg-slate-400'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="max-w-[140px] truncate">{currentChain?.name ?? 'No Chain'}</span>
+            </button>
+
+            {chainsOpen ? (
+              <>
+                <div
+                  className="fixed inset-0 z-20"
+                  onClick={() => setChainsOpen(false)}
+                  aria-hidden="true"
+                />
+                <div className="absolute left-0 top-full mt-1.5 w-72 z-30 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg p-1.5 space-y-1">
+                  <div className="px-2.5 py-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between">
+                    <span>Chains (~/.nknot/chains/)</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCreateChain();
+                        setChainsOpen(false);
+                      }}
+                      className="text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      + New chain
+                    </button>
+                  </div>
+                  {chains.map((c) => {
+                    const selected = c.id === currentChain?.id;
+                    return (
+                      <div
+                        key={c.id}
+                        className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-xs ${
+                          selected
+                            ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-900 dark:text-blue-100'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectChain(c.id);
+                            setChainsOpen(false);
+                          }}
+                          className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              c.active ? 'bg-emerald-500' : 'bg-slate-400'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate font-medium">{c.name}</span>
+                        </button>
+                        <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                          {c.nodes.length}
+                        </span>
+                        {chains.length > 1 ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDeleteChain(c.id);
+                              setChainsOpen(false);
+                            }}
+                            title={`Delete chain ${c.name}`}
+                            aria-label={`Delete chain ${c.name}`}
+                            className="p-0.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3 h-3" aria-hidden="true" />
+                          </button>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            ) : null}
+          </div>
+
+          {currentChain ? (
+            <button
+              type="button"
+              onClick={() => onToggleChainActive(currentChain.id)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                currentChain.active
+                  ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-950/60'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title="Toggle whether this chain is active (each Hub can be active in only one chain)"
+            >
+              <span>{currentChain.active ? 'Active' : 'Activate'}</span>
+            </button>
+          ) : null}
+
+          <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-1 shrink-0" />
+
           <button
             type="button"
-            onClick={onOpenFile}
+            onClick={onImportChainYaml}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
-            title="Open .nknot JSON file"
+            title="Import a single-file Chain YAML (chain + all hub configs)"
           >
-            <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Open .nknot</span>
+            <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Import Chain</span>
           </button>
 
           <button
             type="button"
-            onClick={onSaveFile}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
-            title="Save .nknot JSON file to disk (Ctrl/Cmd+S)"
+            onClick={onExportChainYaml}
+            disabled={!currentChain}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-45 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+            title="Export this chain and all its hubs into a single YAML file"
           >
-            <Save className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Save{activeFileName ? ` ${activeFileName}` : ' .nknot'}</span>
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Export YAML</span>
           </button>
 
           <button
@@ -293,7 +418,7 @@ export function HubCanvas({
             title="Import v2rayN share URIs, Base64 subscription, or WireGuard .conf"
           >
             <ClipboardPaste className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Import URI</span>
+            <span>Import URI / .conf</span>
           </button>
 
           <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-1 shrink-0" />
@@ -932,7 +1057,7 @@ export function HubCanvas({
                   className="w-full px-2.5 py-1.5 rounded-md flex items-center gap-2 text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Delete Hub</span>
+                  <span>Remove from chain</span>
                 </button>
               </div>
             </>

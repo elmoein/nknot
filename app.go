@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,9 +12,9 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"nknot/internal/config"
 	"nknot/internal/hub"
 	"nknot/internal/hubs/registry"
+	"nknot/internal/store"
 )
 
 // EngineStatus describes the live state of the embedded Hub engine.
@@ -22,7 +24,7 @@ type EngineStatus struct {
 	Stats   []hub.Stats `json:"stats"`
 }
 
-// FilePayload carries the contents and filename returned by the native open dialog.
+// FilePayload carries the contents and filename returned by native open dialogs.
 type FilePayload struct {
 	Filename  string `json:"filename"`
 	Path      string `json:"path"`
@@ -31,22 +33,32 @@ type FilePayload struct {
 }
 
 // App exposes native Go methods directly to the Wails WebView frontend.
-// The core Hub engine remains completely decoupled under internal/.
+// All state is synchronized automatically with ~/.nknot/ (nknot.config, hubs/, chains/).
 type App struct {
-	ctx        context.Context
-	mu         sync.Mutex
-	manager    *hub.Manager
-	runCancel  context.CancelFunc
-	running    bool
-	lastError  string
-	activePath string
+	ctx       context.Context
+	mu        sync.Mutex
+	manager   *hub.Manager
+	store     *store.Store
+	runCancel context.CancelFunc
+	running   bool
+	lastError string
 }
 
-// NewApp constructs the Wails application backend.
+// NewApp constructs the Wails application backend and initializes ~/.nknot/.
 func NewApp() *App {
-	return &App{
-		manager: hub.NewManager(registry.BuildHub),
+	baseDir, err := store.DefaultBaseDir()
+	var st *store.Store
+	if err == nil {
+		st, err = store.New(baseDir)
 	}
+	app := &App{
+		manager: hub.NewManager(registry.BuildHub),
+		store:   st,
+	}
+	if err != nil {
+		app.lastError = err.Error()
+	}
+	return app
 }
 
 // startup stores the Wails lifecycle context.
@@ -59,29 +71,141 @@ func (a *App) shutdown(_ context.Context) {
 	_ = a.StopEngine()
 }
 
+func (a *App) requireStore() (*store.Store, error) {
+	if a.store != nil {
+		return a.store, nil
+	}
+	baseDir, err := store.DefaultBaseDir()
+	if err != nil {
+		return nil, err
+	}
+	st, err := store.New(baseDir)
+	if err != nil {
+		return nil, err
+	}
+	a.store = st
+	return st, nil
+}
+
 // GetPlatform returns the host OS and architecture (e.g., "darwin/arm64").
 func (a *App) GetPlatform() string {
 	return fmt.Sprintf("%s/%s", stdruntime.GOOS, stdruntime.GOARCH)
 }
 
-// ValidateConfig parses and validates a .nknot JSON topology using DFS cycle checks.
-func (a *App) ValidateConfig(configJSON string) error {
-	cfg, err := config.ParseJSON([]byte(configJSON))
+// GetStorePath returns the local configuration root directory (~/.nknot).
+func (a *App) GetStorePath() (string, error) {
+	st, err := a.requireStore()
+	if err != nil {
+		return "", err
+	}
+	return st.BaseDir(), nil
+}
+
+// LoadWorkspace reads ~/.nknot/nknot.config, ~/.nknot/hubs/*.json, and ~/.nknot/chains/*.json.
+func (a *App) LoadWorkspace() (store.WorkspaceSnapshot, error) {
+	st, err := a.requireStore()
+	if err != nil {
+		return store.WorkspaceSnapshot{}, err
+	}
+	return st.Load()
+}
+
+// SaveUserConfig writes user-only settings to ~/.nknot/nknot.config.
+func (a *App) SaveUserConfig(configJSON string) error {
+	st, err := a.requireStore()
 	if err != nil {
 		return err
 	}
-	return config.Validate(cfg)
+	var cfg store.UserConfig
+	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
+		return fmt.Errorf("decode user config: %w", err)
+	}
+	return st.SaveUserConfig(cfg)
 }
 
-// StartEngine validates and applies a .nknot JSON topology directly in-process.
-// Unaffected Hubs stay alive during hot reloads.
-func (a *App) StartEngine(configJSON string) error {
-	cfg, err := config.ParseJSON([]byte(configJSON))
+// SaveHub writes a single Hub definition to ~/.nknot/hubs/<id>.json.
+func (a *App) SaveHub(hubJSON string) error {
+	st, err := a.requireStore()
+	if err != nil {
+		return err
+	}
+	var rec store.HubRecord
+	if err := json.Unmarshal([]byte(hubJSON), &rec); err != nil {
+		return fmt.Errorf("decode hub: %w", err)
+	}
+	return st.SaveHub(rec)
+}
+
+// DeleteHub removes ~/.nknot/hubs/<id>.json.
+func (a *App) DeleteHub(id string) error {
+	st, err := a.requireStore()
+	if err != nil {
+		return err
+	}
+	return st.DeleteHub(id)
+}
+
+// SaveChain writes a single Chain definition to ~/.nknot/chains/<id>.json.
+// Rejects activation if any referenced Hub is already active in another chain.
+func (a *App) SaveChain(chainJSON string) error {
+	st, err := a.requireStore()
+	if err != nil {
+		return err
+	}
+	var rec store.ChainRecord
+	if err := json.Unmarshal([]byte(chainJSON), &rec); err != nil {
+		return fmt.Errorf("decode chain: %w", err)
+	}
+	return st.SaveChain(rec)
+}
+
+// DeleteChain removes ~/.nknot/chains/<id>.json.
+func (a *App) DeleteChain(id string) error {
+	st, err := a.requireStore()
+	if err != nil {
+		return err
+	}
+	return st.DeleteChain(id)
+}
+
+// SetChainActive toggles a chain's active flag while enforcing that each Hub is active in at most one chain.
+func (a *App) SetChainActive(chainID string, active bool) error {
+	st, err := a.requireStore()
+	if err != nil {
+		return err
+	}
+	snap, err := st.Load()
+	if err != nil {
+		return err
+	}
+	var target *store.ChainRecord
+	for i := range snap.Chains {
+		if snap.Chains[i].ID == chainID {
+			target = &snap.Chains[i]
+			break
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("chain %q not found", chainID)
+	}
+	target.Active = active
+	return st.SaveChain(*target)
+}
+
+// StartEngine compiles all active chains from ~/.nknot/ and applies them in-process.
+func (a *App) StartEngine() error {
+	st, err := a.requireStore()
 	if err != nil {
 		a.setError(err)
 		return err
 	}
-	if err := config.Validate(cfg); err != nil {
+	cfg, err := st.CompileActiveConfig()
+	if err != nil {
+		a.setError(err)
+		return err
+	}
+	if len(cfg.Hubs) == 0 {
+		err := errors.New("no active hubs to run: activate a chain first")
 		a.setError(err)
 		return err
 	}
@@ -143,14 +267,38 @@ func (a *App) GetEngineStatus() EngineStatus {
 	}
 }
 
-// OpenNknotFile opens a native OS file dialog to read a .nknot JSON configuration file.
-func (a *App) OpenNknotFile() (FilePayload, error) {
-	selected, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "Open Nknot Topology",
+// ExportChainYAML opens a native save dialog to write a single self-contained chain YAML file.
+func (a *App) ExportChainYAML(suggestedName, yamlContent string) (string, error) {
+	selected, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "Export Chain YAML",
+		DefaultFilename: suggestedName,
 		Filters: []runtime.FileFilter{
 			{
-				DisplayName: "Nknot Topology (*.nknot, *.json)",
-				Pattern:     "*.nknot;*.json",
+				DisplayName: "Nknot Chain YAML (*.yaml, *.yml)",
+				Pattern:     "*.yaml;*.yml",
+			},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	if selected == "" {
+		return "", nil
+	}
+	if err := os.WriteFile(selected, []byte(yamlContent), 0o600); err != nil {
+		return "", fmt.Errorf("write %s: %w", selected, err)
+	}
+	return filepath.Base(selected), nil
+}
+
+// ImportChainYAML opens a native file dialog to read a single self-contained chain YAML file.
+func (a *App) ImportChainYAML() (FilePayload, error) {
+	selected, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Import Chain YAML",
+		Filters: []runtime.FileFilter{
+			{
+				DisplayName: "Nknot Chain YAML (*.yaml, *.yml)",
+				Pattern:     "*.yaml;*.yml",
 			},
 		},
 	})
@@ -164,10 +312,6 @@ func (a *App) OpenNknotFile() (FilePayload, error) {
 	if err != nil {
 		return FilePayload{}, fmt.Errorf("read %s: %w", selected, err)
 	}
-	a.mu.Lock()
-	a.activePath = selected
-	a.mu.Unlock()
-
 	return FilePayload{
 		Filename: filepath.Base(selected),
 		Path:     selected,
@@ -175,44 +319,41 @@ func (a *App) OpenNknotFile() (FilePayload, error) {
 	}, nil
 }
 
-// SaveNknotFile writes a .nknot JSON configuration directly to disk via native save dialog.
-func (a *App) SaveNknotFile(suggestedName, content string) (string, error) {
-	a.mu.Lock()
-	target := a.activePath
-	a.mu.Unlock()
-
-	if target == "" {
-		selected, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-			Title:           "Save Nknot Topology",
-			DefaultFilename: suggestedName,
-			Filters: []runtime.FileFilter{
-				{
-					DisplayName: "Nknot Topology (*.nknot)",
-					Pattern:     "*.nknot;*.json",
-				},
+// OpenTextFile opens a native dialog to read text configs (such as WireGuard .conf files).
+func (a *App) OpenTextFile(title, pattern string) (FilePayload, error) {
+	if title == "" {
+		title = "Open Configuration File"
+	}
+	if pattern == "" {
+		pattern = "*.conf;*.txt;*.wg"
+	}
+	selected, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: title,
+		Filters: []runtime.FileFilter{
+			{
+				DisplayName: "Configuration Files",
+				Pattern:     pattern,
 			},
-		})
-		if err != nil {
-			return "", err
-		}
-		if selected == "" {
-			return "", nil
-		}
-		target = selected
+		},
+	})
+	if err != nil {
+		return FilePayload{}, err
 	}
-
-	if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
-		return "", fmt.Errorf("write %s: %w", target, err)
+	if selected == "" {
+		return FilePayload{Cancelled: true}, nil
 	}
-
-	a.mu.Lock()
-	a.activePath = target
-	a.mu.Unlock()
-
-	return filepath.Base(target), nil
+	data, err := os.ReadFile(selected)
+	if err != nil {
+		return FilePayload{}, fmt.Errorf("read %s: %w", selected, err)
+	}
+	return FilePayload{
+		Filename: filepath.Base(selected),
+		Path:     selected,
+		Content:  string(data),
+	}, nil
 }
 
-// SaveTextFile saves auxiliary text exports (YAML, WireGuard .conf) through a native dialog.
+// SaveTextFile saves auxiliary text exports (WireGuard .conf) through a native dialog.
 func (a *App) SaveTextFile(suggestedName, content string) (string, error) {
 	selected, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
 		Title:           "Export File",

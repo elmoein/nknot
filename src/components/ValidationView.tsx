@@ -29,7 +29,7 @@ export function ValidationView({ hubs, report, onJumpToHub }: ValidationViewProp
             {report.isValid ? (
               <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
                 <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-                <span>Ready for nknotd export</span>
+                <span>Ready to run</span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-red-700 dark:text-red-400">
