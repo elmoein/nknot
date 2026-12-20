@@ -1,7 +1,5 @@
-import JSZip from 'jszip';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfigView } from './components/ConfigView';
-import { DaemonExportView } from './components/DaemonExportView';
 import { HubCanvas } from './components/HubCanvas';
 import { HubInspector } from './components/HubInspector';
 import { HubPalette } from './components/HubPalette';
@@ -9,7 +7,6 @@ import { ImportUriModal } from './components/ImportUriModal';
 import { ShareHubModal } from './components/ShareHubModal';
 import { TopBar } from './components/TopBar';
 import { ValidationView } from './components/ValidationView';
-import { generateGoDaemonBundle } from './lib/goGenerator';
 import { TOPOLOGY_PRESETS, createStarterDocument } from './lib/presets';
 import { PROTOCOL_MAP } from './lib/protocols';
 import { exportHubShareUri, type ParsedHubDraft } from './lib/shareUri';
@@ -22,7 +19,6 @@ import {
   saveDraftToStorage,
   saveNknotToDisk,
   saveThemePreference,
-  triggerBlobDownload,
 } from './lib/storage';
 import {
   isWailsRuntime,
@@ -68,7 +64,6 @@ export default function App() {
   const [selectedEdgeKey, setSelectedEdgeKey] = useState<string | null>(null);
   const [traceStartId, setTraceStartId] = useState<string | null>(null);
   const [activeFileName, setActiveFileName] = useState<string | null>(() => getActiveFileName());
-  const [isExporting, setIsExporting] = useState(false);
   const [engineRunning, setEngineRunning] = useState(false);
   const [engineBusy, setEngineBusy] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -473,33 +468,6 @@ export default function App() {
     notify(`Loaded ${file.name}`);
   };
 
-  const handleExportBundle = useCallback(async () => {
-    setIsExporting(true);
-    try {
-      const files = generateGoDaemonBundle(doc);
-      const zip = new JSZip();
-      const rootFolder = zip.folder('nknot');
-      for (const f of files) {
-        rootFolder?.file(f.path, f.content);
-      }
-      const blob = await zip.generateAsync({ type: 'blob' });
-      const safeName = doc.name.trim().toLowerCase().replace(/[^a-z0-9-_]+/g, '-') || 'topology';
-      triggerBlobDownload(`nknot-daemon-${safeName}.zip`, blob);
-      if (validation.errorCount > 0) {
-        notify(
-          `Exported bundle with ${validation.errorCount} validation error(s). Review Validation tab before running.`,
-          'error'
-        );
-      } else {
-        notify(`Exported nknot-daemon-${safeName}.zip (${files.length} files).`);
-      }
-    } catch (err) {
-      notify(`Export failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
-    } finally {
-      setIsExporting(false);
-    }
-  }, [doc, validation.errorCount, notify]);
-
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -734,15 +702,6 @@ export default function App() {
               setSelectedHubId(nextDoc.hubs[0]?.id ?? null);
               setSelectedEdgeKey(null);
             }}
-            onNotify={notify}
-          />
-        ) : null}
-
-        {activeTab === 'daemon' ? (
-          <DaemonExportView
-            doc={doc}
-            onExportBundle={handleExportBundle}
-            isExporting={isExporting}
             onNotify={notify}
           />
         ) : null}

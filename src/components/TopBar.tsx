@@ -14,7 +14,6 @@ const NAV_ITEMS: Array<{ id: WorkspaceTab; label: string }> = [
   { id: 'canvas', label: 'Canvas' },
   { id: 'validation', label: 'Validation' },
   { id: 'config', label: 'Config' },
-  { id: 'daemon', label: 'Source' },
 ];
 
 export function TopBar({

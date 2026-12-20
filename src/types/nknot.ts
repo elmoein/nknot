@@ -13,7 +13,7 @@ export type HubType =
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 
-export type WorkspaceTab = 'canvas' | 'validation' | 'config' | 'daemon';
+export type WorkspaceTab = 'canvas' | 'validation' | 'config';
 
 export interface RouterRule {
   id: string;
