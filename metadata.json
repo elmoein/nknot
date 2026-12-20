@@ -1,0 +1,6 @@
+{
+  "name": "Nknot",
+  "description": "Hub-based visual proxy topology studio and cross-platform Go daemon builder with local .nknot JSON config persistence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
