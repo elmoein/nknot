@@ -14,14 +14,14 @@ import (
 // Hub adapts xray-core or sing-box outbound/inbound protocol engines (VLESS, VMess,
 // Shadowsocks, Trojan) as independent, chainable Nknot Hubs using nextHub.Dial.
 type Hub struct {
-	id       string
-	proto    string
-	listen   string
-	rawCfg   json.RawMessage
-	mu       sync.RWMutex
-	next     hub.Hub
-	listener net.Listener
-	counter  hub.Counter
+	id      string
+	proto   string
+	listen  string
+	rawCfg  json.RawMessage
+	mu      sync.RWMutex
+	next    hub.Hub
+	access  *hub.AccessPort
+	counter hub.Counter
 }
 
 // New constructs a proxycore adapter Hub for vless, vmess, shadowsocks, or trojan.
@@ -49,32 +49,27 @@ func (h *Hub) AttachNext(next hub.Hub) {
 	h.next = next
 }
 
-// Start opens an optional intermediate listener on this Hub so clients can enter mid-chain.
+// Start binds an optional local SOCKS5/HTTP access port backed strictly by this Hub layer.
 func (h *Hub) Start(ctx context.Context) error {
 	if h.listen == "" {
 		return nil
 	}
-	ln, err := net.Listen("tcp", h.listen)
+	ap, err := hub.StartAccessPort(ctx, h.listen, h.Dial, &h.counter)
 	if err != nil {
-		return fmt.Errorf("%s listen %s: %w", h.proto, h.listen, err)
+		return fmt.Errorf("%s access port %s: %w", h.proto, h.listen, err)
 	}
 	h.mu.Lock()
-	h.listener = ln
+	h.access = ap
 	h.mu.Unlock()
-
-	go func() {
-		<-ctx.Done()
-		_ = ln.Close()
-	}()
 	return nil
 }
 
 func (h *Hub) Stop() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.listener != nil {
-		err := h.listener.Close()
-		h.listener = nil
+	if h.access != nil {
+		err := h.access.Close()
+		h.access = nil
 		return err
 	}
 	return nil

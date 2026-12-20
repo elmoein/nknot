@@ -210,14 +210,14 @@ export function HubInspector({
 
           <div>
             <label htmlFor="hub-listen-input" className={labelCls}>
-              Inbound listener (optional)
+              Local access port (optional)
             </label>
             <input
               id="hub-listen-input"
               type="text"
               value={hub.listen}
               onChange={(e) => onUpdateHub(hub.id, { listen: e.target.value })}
-              placeholder="e.g. 0.0.0.0:1080 or 127.0.0.1:1081"
+              placeholder="e.g. 127.0.0.1:1084"
               className={`${monoInputCls} ${
                 listenInvalid || listenConflict
                   ? 'border-red-500 focus:border-red-500 focus:ring-red-500/30'
@@ -232,9 +232,31 @@ export function HubInspector({
               <p className="mt-1 text-xs text-red-600 dark:text-red-400">
                 Another Hub already binds this address.
               </p>
+            ) : hub.listen.trim() ? (
+              <div className="mt-1.5 space-y-1">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Gives local apps <span className="font-medium text-slate-700 dark:text-slate-200">{hub.label}</span> (L{layerInfo?.layer ?? 1}) access via SOCKS5 or HTTP proxy.
+                </p>
+                <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <code className="text-[11px] font-mono text-blue-700 dark:text-blue-400 truncate">
+                    socks5h://{hub.listen.trim().replace(/^0\.0\.0\.0:/, '127.0.0.1:')}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigator.clipboard?.writeText(
+                        `socks5h://${hub.listen.trim().replace(/^0\.0\.0\.0:/, '127.0.0.1:')}`
+                      )
+                    }
+                    className="text-[10px] font-medium text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer shrink-0"
+                  >
+                    Copy
+                  </button>
+                </div>
+              </div>
             ) : (
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Optional local port (e.g. 127.0.0.1:1080) so your apps enter this layer and exit through every previous layer.
+                Set a local port (e.g. <code className="font-mono">127.0.0.1:1084</code>) to expose this exact layer as a local SOCKS5 &amp; HTTP proxy.
               </p>
             )}
           </div>

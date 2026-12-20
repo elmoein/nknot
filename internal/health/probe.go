@@ -76,6 +76,19 @@ func Probe(ctx context.Context, h store.HubRecord, running bool) Result {
 			Port   int    `json:"port"`
 		}
 		_ = json.Unmarshal(h.Config, &cfg)
+		if running && strings.TrimSpace(h.Listen) != "" {
+			target := localDialTarget(h.Listen)
+			ms, err := socks5ConnectProbe(probeCtx, target, "", "", defaultProbeHost, defaultProbePort)
+			if err != nil {
+				res.Status = "fail"
+				res.Message = fmt.Sprintf("SSH access port %s failed: %v", target, err)
+				return res
+			}
+			res.Status = "ok"
+			res.LatencyMs = ms
+			res.Message = fmt.Sprintf("SSH access port %s OK (%s)", target, formatMs(ms))
+			return res
+		}
 		if strings.TrimSpace(cfg.Server) == "" || cfg.Port < 1 || cfg.Port > 65535 {
 			res.Status = "warn"
 			res.Message = "Missing SSH server or valid port"
@@ -262,6 +275,19 @@ func Probe(ctx context.Context, h store.HubRecord, running bool) Result {
 		return res
 
 	case "direct":
+		if running && strings.TrimSpace(h.Listen) != "" {
+			target := localDialTarget(h.Listen)
+			ms, err := socks5ConnectProbe(probeCtx, target, "", "", defaultProbeHost, defaultProbePort)
+			if err != nil {
+				res.Status = "fail"
+				res.Message = fmt.Sprintf("Direct access port %s failed: %v", target, err)
+				return res
+			}
+			res.Status = "ok"
+			res.LatencyMs = ms
+			res.Message = fmt.Sprintf("Direct access port %s OK (%s)", target, formatMs(ms))
+			return res
+		}
 		ms, err := tcpPing(probeCtx, net.JoinHostPort(defaultProbeHost, strconv.Itoa(defaultProbePort)))
 		if err != nil {
 			res.Status = "fail"

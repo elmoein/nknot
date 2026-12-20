@@ -26,13 +26,13 @@ type options struct {
 // Hub wraps a userspace WireGuard tunnel backed by wireguard-go and gVisor netstack.
 // It avoids kernel TUN creation and routes endpoint transport through nextHub when attached.
 type Hub struct {
-	id       string
-	listen   string
-	opts     options
-	mu       sync.RWMutex
-	next     hub.Hub
-	listener net.Listener
-	counter  hub.Counter
+	id      string
+	listen  string
+	opts    options
+	mu      sync.RWMutex
+	next    hub.Hub
+	access  *hub.AccessPort
+	counter hub.Counter
 }
 
 func New(spec config.HubSpec) (*Hub, error) {
@@ -57,30 +57,27 @@ func (h *Hub) AttachNext(next hub.Hub) {
 	h.next = next
 }
 
-// Start initializes the optional intermediate listener and prepares the netstack engine.
+// Start binds an optional local SOCKS5/HTTP access port backed strictly by this WireGuard layer.
 func (h *Hub) Start(ctx context.Context) error {
-	if h.listen != "" {
-		ln, err := net.Listen("tcp", h.listen)
-		if err != nil {
-			return fmt.Errorf("wireguard intermediate listen %s: %w", h.listen, err)
-		}
-		h.mu.Lock()
-		h.listener = ln
-		h.mu.Unlock()
-		go func() {
-			<-ctx.Done()
-			_ = ln.Close()
-		}()
+	if h.listen == "" {
+		return nil
 	}
+	ap, err := hub.StartAccessPort(ctx, h.listen, h.Dial, &h.counter)
+	if err != nil {
+		return fmt.Errorf("wireguard access port %s: %w", h.listen, err)
+	}
+	h.mu.Lock()
+	h.access = ap
+	h.mu.Unlock()
 	return nil
 }
 
 func (h *Hub) Stop() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.listener != nil {
-		err := h.listener.Close()
-		h.listener = nil
+	if h.access != nil {
+		err := h.access.Close()
+		h.access = nil
 		return err
 	}
 	return nil

@@ -29,9 +29,11 @@ type options struct {
 // Hub tunnels outbound connections over an SSH session without external processes.
 type Hub struct {
 	id      string
+	listen  string
 	opts    options
 	mu      sync.RWMutex
 	next    hub.Hub
+	access  *hub.AccessPort
 	client  *ssh.Client
 	counter hub.Counter
 }
@@ -41,13 +43,26 @@ func New(spec config.HubSpec) (*Hub, error) {
 	if len(spec.Config) > 0 {
 		_ = json.Unmarshal(spec.Config, &opts)
 	}
-	return &Hub{id: spec.ID, opts: opts}, nil
+	return &Hub{id: spec.ID, listen: spec.Listen, opts: opts}, nil
 }
 
-func (h *Hub) ID() string                  { return h.id }
-func (h *Hub) Type() string                { return "ssh" }
-func (h *Hub) Start(context.Context) error { return nil }
-func (h *Hub) Counter() *hub.Counter       { return &h.counter }
+func (h *Hub) ID() string            { return h.id }
+func (h *Hub) Type() string          { return "ssh" }
+func (h *Hub) Counter() *hub.Counter { return &h.counter }
+
+func (h *Hub) Start(ctx context.Context) error {
+	if h.listen == "" {
+		return nil
+	}
+	ap, err := hub.StartAccessPort(ctx, h.listen, h.Dial, &h.counter)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.access = ap
+	h.mu.Unlock()
+	return nil
+}
 
 func (h *Hub) AttachNext(next hub.Hub) {
 	h.mu.Lock()
@@ -58,12 +73,20 @@ func (h *Hub) AttachNext(next hub.Hub) {
 func (h *Hub) Stop() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.client != nil {
-		err := h.client.Close()
-		h.client = nil
-		return err
+	var firstErr error
+	if h.access != nil {
+		if err := h.access.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		h.access = nil
 	}
-	return nil
+	if h.client != nil {
+		if err := h.client.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		h.client = nil
+	}
+	return firstErr
 }
 
 func (h *Hub) Dial(ctx context.Context, network, address string) (net.Conn, error) {

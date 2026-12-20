@@ -15,13 +15,13 @@ function nowIso() {
 export const TOPOLOGY_PRESETS: TopologyPreset[] = [
   {
     id: 'multi-hop-wg-vless',
-    name: 'Layered: Forward → WireGuard → VLESS → SOCKS5',
+    name: '4-Layer VPN: A → B → C → D (:1084)',
     description:
-      'L1 Port Forward (Server A) provides transport for L2 WireGuard (Server B), which carries L3 VLESS (Server C), exposed locally on L4 SOCKS5 (127.0.0.1:1080).',
+      'L1 Forward (Server A) → L2 WireGuard (Server B) → L3 VLESS (Server C) → L4 SSH (Server D), exposing Server D access locally on 127.0.0.1:1084.',
     build: () => ({
       schemaVersion: '1.0',
-      name: 'layered-server-a-b-c',
-      description: 'L1 Forward (A) -> L2 WireGuard (B) -> L3 VLESS (C) -> L4 SOCKS5 (127.0.0.1:1080)',
+      name: 'layered-server-a-b-c-d',
+      description: 'L1 Forward (A) -> L2 WireGuard (B) -> L3 VLESS (C) -> L4 SSH (D @ 127.0.0.1:1084)',
       api: {
         listen: '127.0.0.1:9090',
         transport: 'tcp',
@@ -68,7 +68,7 @@ export const TOPOLOGY_PRESETS: TopologyPreset[] = [
           type: 'vless',
           label: 'Server C (VLESS)',
           listen: '',
-          next: 'local-socks',
+          next: 'server-d-access',
           position: { x: 648, y: 220 },
           config: {
             server: 'edge.example.net',
@@ -86,13 +86,13 @@ export const TOPOLOGY_PRESETS: TopologyPreset[] = [
           },
         },
         {
-          id: 'local-socks',
-          type: 'socks5',
-          label: 'Local App SOCKS5',
-          listen: '127.0.0.1:1080',
+          id: 'server-d-access',
+          type: 'ssh',
+          label: 'Server D (Local :1084)',
+          listen: '127.0.0.1:1084',
           next: '',
           position: { x: 948, y: 220 },
-          config: PROTOCOL_MAP.socks5.createDefaultConfig(),
+          config: PROTOCOL_MAP.ssh.createDefaultConfig(),
         },
       ],
     }),
