@@ -151,12 +151,12 @@ function parseVlessUri(uri: string): ParsedHubDraft {
     flow: normalizeVlessFlow(p.get('flow')),
     security,
     transport,
-    sni: p.get('sni') ?? p.get('host') ?? '',
-    publicKey: p.get('pbk') ?? p.get('publicKey') ?? '',
-    shortId: p.get('sid') ?? p.get('shortId') ?? '',
+    sni: p.get('sni') || p.get('host') || '',
+    publicKey: p.get('pbk') || p.get('publicKey') || '',
+    shortId: p.get('sid') || p.get('shortId') || '',
     fingerprint: normalizeFingerprint(p.get('fp')),
-    path: p.get('path') ?? '/',
-    serviceName: p.get('serviceName') ?? p.get('service_name') ?? '',
+    path: p.get('path') || '/',
+    serviceName: p.get('serviceName') || p.get('service_name') || '',
   };
 
   return {
@@ -189,9 +189,9 @@ function parseVmessUri(uri: string): ParsedHubDraft {
     cipher: normalizeVmessCipher(obj.scy ? String(obj.scy) : 'auto'),
     security: tlsEnabled ? 'tls' : 'none',
     transport,
-    sni: String(obj.sni ?? obj.host ?? '').trim(),
-    path: String(obj.path ?? '/').trim() || '/',
-    serviceName: String(obj.serviceName ?? (transport === 'grpc' ? obj.path ?? '' : '')).trim(),
+    sni: String(obj.sni || obj.host || '').trim(),
+    path: String(obj.path || '/').trim() || '/',
+    serviceName: String(obj.serviceName || (transport === 'grpc' ? obj.path || '' : '')).trim(),
   };
 
   return {
@@ -222,10 +222,10 @@ function parseTrojanUri(uri: string): ParsedHubDraft {
     server,
     port,
     password,
-    sni: p.get('sni') ?? p.get('peer') ?? server,
-    alpn: p.get('alpn') ?? 'h2,http/1.1',
+    sni: p.get('sni') || p.get('peer') || server,
+    alpn: p.get('alpn') || 'h2,http/1.1',
     transport,
-    path: p.get('path') ?? '/trojan',
+    path: p.get('path') || '/trojan',
     skipCertVerify: allowInsecure,
   };
 
@@ -255,7 +255,7 @@ function parseShadowsocksUri(uri: string): ParsedHubDraft {
   if (atIdx !== -1) {
     // SIP002 format: ss://base64(method:password)@host:port OR ss://method:password@host:port
     const userInfoRaw = corePart.slice(0, atIdx);
-    hostPort = corePart.slice(atIdx + 1);
+    hostPort = corePart.slice(atIdx + 1).replace(/\/+$/, '');
     let userInfo = safeDecodeComponent(userInfoRaw);
     if (!userInfo.includes(':')) {
       try {
@@ -333,12 +333,27 @@ function parseSocksUri(uri: string): ParsedHubDraft {
   }
   const port = parsePort(url.port, 1080);
   const remarks = safeDecodeComponent(url.hash.replace(/^#/, ''));
+  let username = safeDecodeComponent(url.username);
+  let password = safeDecodeComponent(url.password);
+  // Support v2rayN/v2rayNG format: socks://base64(user:pass)@host:port#tag
+  if (username && !password) {
+    try {
+      const decoded = base64ToUtf8(username);
+      const colonIdx = decoded.indexOf(':');
+      if (colonIdx !== -1) {
+        username = decoded.slice(0, colonIdx);
+        password = decoded.slice(colonIdx + 1);
+      }
+    } catch {
+      // Keep literal username if it is not Base64-encoded.
+    }
+  }
   const config: Socks5Config = {
     mode: 'outbound',
     upstreamServer: server,
     upstreamPort: port,
-    username: safeDecodeComponent(url.username),
-    password: safeDecodeComponent(url.password),
+    username,
+    password,
     allowUdp: true,
   };
 

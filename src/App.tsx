@@ -552,42 +552,6 @@ export default function App() {
     [currentChain, activeChainByHub, updateCurrentChain, notify]
   );
 
-  const handleDeleteSavedHub = useCallback(
-    (hubId: string) => {
-      commitWorkspace((prev) => ({
-        ...prev,
-        hubs: prev.hubs.filter((h) => h.id !== hubId),
-        chains: prev.chains.map((c) => ({
-          ...c,
-          nodes: c.nodes
-            .filter((n) => n.hubId !== hubId)
-            .map((n) => {
-              const nextRuleTargets = n.routerRuleTargets
-                ? Object.fromEntries(
-                    Object.entries(n.routerRuleTargets).map(([rk, tv]) => [
-                      rk,
-                      tv === hubId ? '' : tv,
-                    ])
-                  )
-                : undefined;
-              return {
-                ...n,
-                next: n.next === hubId ? '' : n.next,
-                routerDefaultTarget:
-                  n.routerDefaultTarget === hubId ? '' : n.routerDefaultTarget,
-                ...(nextRuleTargets ? { routerRuleTargets: nextRuleTargets } : {}),
-              };
-            }),
-          updatedAt: new Date().toISOString(),
-        })),
-      }));
-      if (selectedHubId === hubId) setSelectedHubId(null);
-      if (traceStartId === hubId) setTraceStartId(null);
-      notify(`Deleted hub "${hubId}" from ~/.nknot/hubs/.`);
-    },
-    [commitWorkspace, selectedHubId, traceStartId, notify]
-  );
-
   const handleMoveHub = useCallback(
     (id: string, x: number, y: number, commit: boolean) => {
       updateCurrentChain(
@@ -1189,18 +1153,11 @@ export default function App() {
         {activeTab === 'canvas' ? (
           <>
             <HubPalette
-              savedHubs={workspace.hubs}
-              currentChain={currentChain}
-              activeChainByHub={activeChainByHub}
               onAddNewHub={(type) => {
                 const offset = (canvasHubs.length % 5) * 40;
                 handleAddNewHubAt(type, 160 + offset, 120 + offset);
               }}
-              onAddExistingHub={(hubId) => {
-                const offset = (canvasHubs.length % 5) * 40;
-                handleAddExistingHubAt(hubId, 160 + offset, 120 + offset);
-              }}
-              onDeleteSavedHub={handleDeleteSavedHub}
+              onOpenImportUri={() => setImportModalOpen(true)}
             />
             <HubCanvas
               chains={workspace.chains}
