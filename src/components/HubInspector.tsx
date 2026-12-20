@@ -1,12 +1,14 @@
-import { Copy, Plus, QrCode, Route, Share2, Trash2, X } from 'lucide-react';
+import { Activity, Copy, Plus, QrCode, Route, Share2, Trash2, X } from 'lucide-react';
 import { PROTOCOL_MAP } from '../lib/protocols';
 import { SHAREABLE_HUB_TYPES } from '../lib/shareUri';
 import { isValidHostPort } from '../lib/validator';
+import type { WailsHubStats } from '../lib/wailsBridge';
 import type {
   DirectConfig,
   ForwarderConfig,
   HttpConfig,
   HubNode,
+  HubProbeResult,
   HubProtocolConfig,
   RouterConfig,
   RouterRule,
@@ -31,6 +33,9 @@ interface HubInspectorProps {
   onTraceFrom: (id: string) => void;
   onCopyShareUri: (id: string) => void;
   onOpenShareQr: (id: string) => void;
+  health?: HubProbeResult;
+  stats?: WailsHubStats;
+  onProbeHub: (id: string) => void;
 }
 
 const inputCls =
@@ -52,6 +57,9 @@ export function HubInspector({
   onTraceFrom,
   onCopyShareUri,
   onOpenShareQr,
+  health,
+  stats,
+  onProbeHub,
 }: HubInspectorProps) {
   if (!hub) {
     return null;
@@ -89,6 +97,68 @@ export function HubInspector({
 
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5">
+        {/* Live Health & Working Status */}
+        <section className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  health?.status === 'ok'
+                    ? 'bg-emerald-500'
+                    : health?.status === 'fail'
+                      ? 'bg-red-500'
+                      : health?.status === 'testing'
+                        ? 'bg-blue-500 animate-pulse'
+                        : health?.status === 'warn'
+                          ? 'bg-amber-500'
+                          : 'bg-slate-400'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                {health?.status === 'ok'
+                  ? `Working${health.latencyMs > 0 ? ` · ${health.latencyMs} ms` : ''}`
+                  : health?.status === 'fail'
+                    ? 'Not working'
+                    : health?.status === 'testing'
+                      ? 'Testing…'
+                      : health?.status === 'warn'
+                        ? 'Needs attention'
+                        : 'Not tested'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onProbeHub(hub.id)}
+              disabled={health?.status === 'testing'}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 disabled:opacity-50 rounded cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Activity className="w-3 h-3" aria-hidden="true" />
+              <span>Test Hub</span>
+            </button>
+          </div>
+          {health?.message ? (
+            <p
+              className={`text-[11px] font-mono break-words ${
+                health.status === 'fail'
+                  ? 'text-red-600 dark:text-red-400'
+                  : health.status === 'warn'
+                    ? 'text-amber-700 dark:text-amber-400'
+                    : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {health.message}
+            </p>
+          ) : null}
+          {stats ? (
+            <div className="pt-1.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+              <span>↓ {stats.bytesIn} B</span>
+              <span>↑ {stats.bytesOut} B</span>
+              <span>{stats.activeConns} conns</span>
+            </div>
+          ) : null}
+        </section>
+
         {/* Identity & Inbound Listener */}
         <section className="space-y-3">
           <div>

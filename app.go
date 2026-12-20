@@ -12,6 +12,7 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"nknot/internal/health"
 	"nknot/internal/hub"
 	"nknot/internal/hubs/registry"
 	"nknot/internal/store"
@@ -265,6 +266,43 @@ func (a *App) GetEngineStatus() EngineStatus {
 		Error:   lastErr,
 		Stats:   a.manager.Stats(),
 	}
+}
+
+// ProbeHub tests whether a single Hub is currently working/reachable.
+func (a *App) ProbeHub(hubJSON string) (health.Result, error) {
+	var rec store.HubRecord
+	if err := json.Unmarshal([]byte(hubJSON), &rec); err != nil {
+		return health.Result{}, fmt.Errorf("decode hub: %w", err)
+	}
+	_, running := a.manager.Get(rec.ID)
+	baseCtx := a.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	return health.Probe(baseCtx, rec, running), nil
+}
+
+// ProbeAllHubs checks connectivity/status for all Hubs saved under ~/.nknot/hubs/.
+func (a *App) ProbeAllHubs() ([]health.Result, error) {
+	st, err := a.requireStore()
+	if err != nil {
+		return nil, err
+	}
+	snap, err := st.Load()
+	if err != nil {
+		return nil, err
+	}
+	runningIDs := make(map[string]bool, len(snap.Hubs))
+	for _, h := range snap.Hubs {
+		if _, ok := a.manager.Get(h.ID); ok {
+			runningIDs[h.ID] = true
+		}
+	}
+	baseCtx := a.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	return health.ProbeAll(baseCtx, snap.Hubs, runningIDs), nil
 }
 
 // ExportChainYAML opens a native save dialog to write a single self-contained chain YAML file.

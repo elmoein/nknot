@@ -1,4 +1,5 @@
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
   ClipboardPaste,
@@ -28,6 +29,7 @@ import type {
   ChainDefinition,
   GraphEdge,
   HubNode,
+  HubProbeResult,
   HubType,
   ThemePreference,
   ValidationReport,
@@ -79,6 +81,10 @@ interface HubCanvasProps {
   onClearCanvas: () => void;
   onThemeChange: (pref: ThemePreference) => void;
   onOpenValidation: () => void;
+  hubHealth: Record<string, HubProbeResult>;
+  checkingAll: boolean;
+  onProbeHub: (hubId: string) => void;
+  onProbeAllHubs: () => void;
 }
 
 interface ViewState {
@@ -128,6 +134,10 @@ export function HubCanvas({
   onClearCanvas,
   onThemeChange,
   onOpenValidation,
+  hubHealth,
+  checkingAll,
+  onProbeHub,
+  onProbeAllHubs,
 }: HubCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<ViewState>({ x: 40, y: 20, scale: 1 });
@@ -419,6 +429,17 @@ export function HubCanvas({
           >
             <ClipboardPaste className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Import URI / .conf</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onProbeAllHubs}
+            disabled={checkingAll || hubs.length === 0}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 disabled:opacity-45 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+            title="Test whether each Hub is reachable and working"
+          >
+            <Activity className={`w-3.5 h-3.5 ${checkingAll ? 'animate-pulse' : ''}`} aria-hidden="true" />
+            <span>{checkingAll ? 'Checking…' : 'Check Hubs'}</span>
           </button>
 
           <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-1 shrink-0" />
@@ -903,7 +924,51 @@ export function HubCanvas({
                     <span className="font-medium text-slate-700 dark:text-slate-300 truncate">
                       {meta.shortName}
                     </span>
-                    <span className="font-mono text-[11px] truncate">{hub.id}</span>
+                    {(() => {
+                      const probe = hubHealth[hub.id];
+                      if (!probe) {
+                        return (
+                          <span className="font-mono text-[11px] truncate text-slate-400">
+                            {hub.id}
+                          </span>
+                        );
+                      }
+                      const dotCls =
+                        probe.status === 'ok'
+                          ? 'bg-emerald-500'
+                          : probe.status === 'fail'
+                            ? 'bg-red-500'
+                            : probe.status === 'testing'
+                              ? 'bg-blue-500 animate-pulse'
+                              : 'bg-amber-500';
+                      const textCls =
+                        probe.status === 'ok'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : probe.status === 'fail'
+                            ? 'text-red-600 dark:text-red-400'
+                            : probe.status === 'testing'
+                              ? 'text-blue-600 dark:text-blue-400'
+                              : 'text-amber-700 dark:text-amber-400';
+                      const labelText =
+                        probe.status === 'ok'
+                          ? probe.latencyMs > 0
+                            ? `${probe.latencyMs} ms`
+                            : 'OK'
+                          : probe.status === 'fail'
+                            ? 'Failed'
+                            : probe.status === 'testing'
+                              ? 'Testing'
+                              : 'Issue';
+                      return (
+                        <span
+                          title={probe.message}
+                          className={`inline-flex items-center gap-1.5 text-[11px] font-mono font-medium shrink-0 ${textCls}`}
+                        >
+                          <span className={`w-2 h-2 rounded-full ${dotCls}`} aria-hidden="true" />
+                          <span>{labelText}</span>
+                        </span>
+                      );
+                    })()}
                   </div>
 
                   <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
@@ -1023,6 +1088,18 @@ export function HubCanvas({
                     <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                   </>
                 ) : null}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onProbeHub(ctxHub.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-md flex items-center gap-2 text-left text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
+                >
+                  <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Test Hub</span>
+                </button>
                 <button
                   type="button"
                   role="menuitem"

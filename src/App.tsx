@@ -23,11 +23,14 @@ import {
   wailsDeleteHub,
   wailsGetEngineStatus,
   wailsLoadWorkspace,
+  wailsProbeAllHubs,
+  wailsProbeHub,
   wailsSaveChain,
   wailsSaveHub,
   wailsSaveUserConfig,
   wailsStartEngine,
   wailsStopEngine,
+  type WailsHubStats,
 } from './lib/wailsBridge';
 import {
   buildChainValidationDoc,
@@ -45,6 +48,7 @@ import type {
   GraphEdge,
   HubDefinition,
   HubNode,
+  HubProbeResult,
   HubProtocolConfig,
   HubType,
   RouterConfig,
@@ -93,6 +97,9 @@ export default function App() {
   const [engineBusy, setEngineBusy] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [shareHubId, setShareHubId] = useState<string | null>(null);
+  const [hubHealth, setHubHealth] = useState<Record<string, HubProbeResult>>({});
+  const [engineStats, setEngineStats] = useState<Record<string, WailsHubStats>>({});
+  const [checkingAll, setCheckingAll] = useState(false);
   const [toast, setToast] = useState<{ message: string; kind: 'ok' | 'error' } | null>(null);
 
   const chainImportInputRef = useRef<HTMLInputElement>(null);
@@ -1107,6 +1114,96 @@ export default function App() {
     }
   }, [engineRunning, notify, validation.errorCount]);
 
+  const handleProbeHub = useCallback(
+    async (hubId: string) => {
+      const def = workspace.hubs.find((h) => h.id === hubId);
+      if (!def) return;
+      if (!isWailsRuntime()) {
+        notify(
+          'Live Hub checks run inside the Wails desktop app (browsers cannot open raw TCP/UDP sockets).',
+          'error'
+        );
+        return;
+      }
+      setHubHealth((prev) => ({
+        ...prev,
+        [hubId]: {
+          hubId,
+          status: 'testing',
+          latencyMs: 0,
+          message: 'Checking connectivity…',
+          checkedAt: new Date().toISOString(),
+        },
+      }));
+      try {
+        const result = await wailsProbeHub(def);
+        setHubHealth((prev) => ({ ...prev, [hubId]: result }));
+        notify(
+          `${hubId}: ${result.status === 'ok' ? 'Working' : result.status === 'fail' ? 'Failed' : 'Issue'} — ${result.message}`,
+          result.status === 'fail' ? 'error' : 'ok'
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setHubHealth((prev) => ({
+          ...prev,
+          [hubId]: {
+            hubId,
+            status: 'fail',
+            latencyMs: 0,
+            message: msg,
+            checkedAt: new Date().toISOString(),
+          },
+        }));
+        notify(msg, 'error');
+      }
+    },
+    [workspace.hubs, notify]
+  );
+
+  const handleProbeAllHubs = useCallback(async () => {
+    if (!isWailsRuntime()) {
+      notify(
+        'Live Hub checks run inside the Wails desktop app (browsers cannot open raw TCP/UDP sockets).',
+        'error'
+      );
+      return;
+    }
+    setCheckingAll(true);
+    setHubHealth((prev) => {
+      const next = { ...prev };
+      for (const h of canvasHubs) {
+        next[h.id] = {
+          hubId: h.id,
+          status: 'testing',
+          latencyMs: 0,
+          message: 'Checking…',
+          checkedAt: new Date().toISOString(),
+        };
+      }
+      return next;
+    });
+    try {
+      const results = await wailsProbeAllHubs();
+      const map: Record<string, HubProbeResult> = {};
+      let okCount = 0;
+      let failCount = 0;
+      for (const r of results) {
+        map[r.hubId] = r;
+        if (r.status === 'ok') okCount += 1;
+        if (r.status === 'fail') failCount += 1;
+      }
+      setHubHealth(map);
+      notify(
+        `Checked ${results.length} hubs: ${okCount} working, ${failCount} failed.`,
+        failCount > 0 ? 'error' : 'ok'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setCheckingAll(false);
+    }
+  }, [canvasHubs, notify]);
+
   useEffect(() => {
     if (!isWailsRuntime()) return;
     let active = true;
@@ -1114,6 +1211,11 @@ export default function App() {
       const status = await wailsGetEngineStatus();
       if (active && status) {
         setEngineRunning(status.running);
+        const statsMap: Record<string, WailsHubStats> = {};
+        for (const s of status.stats ?? []) {
+          statsMap[s.id] = s;
+        }
+        setEngineStats(statsMap);
       }
     };
     void sync();
@@ -1214,6 +1316,14 @@ export default function App() {
               onClearCanvas={handleClearCanvas}
               onThemeChange={(theme: ThemePreference) => handleUpdateUserConfig({ theme })}
               onOpenValidation={() => setActiveTab('validation')}
+              hubHealth={hubHealth}
+              checkingAll={checkingAll}
+              onProbeHub={(id) => {
+                void handleProbeHub(id);
+              }}
+              onProbeAllHubs={() => {
+                void handleProbeAllHubs();
+              }}
             />
             <HubInspector
               hub={selectedHub}
@@ -1245,6 +1355,11 @@ export default function App() {
                 }
               }}
               onOpenShareQr={(id) => setShareHubId(id)}
+              health={selectedHub ? hubHealth[selectedHub.id] : undefined}
+              stats={selectedHub ? engineStats[selectedHub.id] : undefined}
+              onProbeHub={(id) => {
+                void handleProbeHub(id);
+              }}
             />
           </>
         ) : null}

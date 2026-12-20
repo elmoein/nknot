@@ -225,6 +225,16 @@ export interface WorkspaceState {
   chains: ChainDefinition[];
 }
 
+export type HubHealthStatus = 'ok' | 'fail' | 'warn' | 'testing';
+
+export interface HubProbeResult {
+  hubId: string;
+  status: HubHealthStatus;
+  latencyMs: number;
+  message: string;
+  checkedAt: string;
+}
+
 export type ValidationSeverity = 'error' | 'warning' | 'info';
 
 export interface ValidationIssue {

@@ -1,6 +1,7 @@
 import type {
   ChainDefinition,
   HubDefinition,
+  HubProbeResult,
   UserConfig,
   WorkspaceState,
 } from '../types/nknot';
@@ -43,6 +44,8 @@ interface WailsGoBindings {
       StartEngine: () => Promise<void>;
       StopEngine: () => Promise<void>;
       GetEngineStatus: () => Promise<WailsEngineStatus>;
+      ProbeHub: (hubJSON: string) => Promise<HubProbeResult>;
+      ProbeAllHubs: () => Promise<HubProbeResult[]>;
       ExportChainYAML: (suggestedName: string, yamlContent: string) => Promise<string>;
       ImportChainYAML: () => Promise<WailsFilePayload>;
       OpenTextFile: (title: string, pattern: string) => Promise<WailsFilePayload>;
@@ -156,4 +159,20 @@ export async function wailsOpenTextFile(
   const app = getApp();
   if (!app) return null;
   return app.OpenTextFile(title, pattern);
+}
+
+export async function wailsProbeHub(hub: HubDefinition): Promise<HubProbeResult> {
+  const app = getApp();
+  if (!app) {
+    throw new Error('Live Hub checks run inside the Wails desktop app (browsers cannot open raw TCP/UDP sockets).');
+  }
+  return app.ProbeHub(JSON.stringify(hub));
+}
+
+export async function wailsProbeAllHubs(): Promise<HubProbeResult[]> {
+  const app = getApp();
+  if (!app) {
+    throw new Error('Live Hub checks run inside the Wails desktop app (browsers cannot open raw TCP/UDP sockets).');
+  }
+  return app.ProbeAllHubs();
 }
