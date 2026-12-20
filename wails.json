@@ -1,0 +1,19 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "nknot",
+  "outputfilename": "nknot",
+  "frontend:dir": ".",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "http://localhost:3000",
+  "author": {
+    "name": "Nknot",
+    "email": ""
+  },
+  "info": {
+    "productName": "Nknot",
+    "productVersion": "0.1.0",
+    "comments": "Hub-based modular proxy topology studio and userspace tunneling engine"
+  }
+}

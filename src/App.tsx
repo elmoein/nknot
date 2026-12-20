@@ -24,8 +24,14 @@ import {
   saveThemePreference,
   triggerBlobDownload,
 } from './lib/storage';
+import {
+  isWailsRuntime,
+  wailsGetEngineStatus,
+  wailsStartEngine,
+  wailsStopEngine,
+} from './lib/wailsBridge';
 import { buildEdges, traceFromHub, validateTopology } from './lib/validator';
-import { parseNknotJson } from './lib/yaml';
+import { parseNknotJson, serializeToNknotJson } from './lib/yaml';
 import type {
   GraphEdge,
   HubNode,
@@ -63,6 +69,8 @@ export default function App() {
   const [traceStartId, setTraceStartId] = useState<string | null>(null);
   const [activeFileName, setActiveFileName] = useState<string | null>(() => getActiveFileName());
   const [isExporting, setIsExporting] = useState(false);
+  const [engineRunning, setEngineRunning] = useState(false);
+  const [engineBusy, setEngineBusy] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [shareHubId, setShareHubId] = useState<string | null>(null);
 
@@ -418,7 +426,7 @@ export default function App() {
     const res = await saveNknotToDisk(doc);
     if (res.cancelled) return;
     setActiveFileName(res.filename);
-    if (res.method === 'fs-api') {
+    if (res.method === 'wails' || res.method === 'fs-api') {
       notify(`Saved directly to ${res.filename}`);
     } else {
       notify(`Downloaded ${res.filename}`);
@@ -545,6 +553,58 @@ export default function App() {
     handleDeleteHub,
   ]);
 
+  const handleToggleEngine = useCallback(async () => {
+    if (!isWailsRuntime()) {
+      notify(
+        'Native Go engine runs inside the Wails desktop app (build with: make wails-build-darwin-arm64 or wails dev).',
+        'error'
+      );
+      return;
+    }
+    setEngineBusy(true);
+    try {
+      if (engineRunning) {
+        await wailsStopEngine();
+        setEngineRunning(false);
+        notify('Stopped embedded Nknot Hub engine.');
+      } else {
+        if (validation.errorCount > 0) {
+          setActiveTab('validation');
+          notify(
+            `Fix ${validation.errorCount} validation error(s) before starting the engine.`,
+            'error'
+          );
+          return;
+        }
+        await wailsStartEngine(serializeToNknotJson(doc));
+        setEngineRunning(true);
+        notify('Started embedded Nknot Hub engine.');
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setEngineBusy(false);
+    }
+  }, [doc, engineRunning, notify, validation.errorCount]);
+
+  // Keep engine status synchronized inside the Wails desktop shell
+  useEffect(() => {
+    if (!isWailsRuntime()) return;
+    let active = true;
+    const sync = async () => {
+      const status = await wailsGetEngineStatus();
+      if (active && status) {
+        setEngineRunning(status.running);
+      }
+    };
+    void sync();
+    const timer = window.setInterval(sync, 2500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
   const selectedHub = doc.hubs.find((h) => h.id === selectedHubId) ?? null;
 
   return (
@@ -560,8 +620,11 @@ export default function App() {
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        onExportBundle={handleExportBundle}
-        isExporting={isExporting}
+        engineRunning={engineRunning}
+        engineBusy={engineBusy}
+        onToggleEngine={() => {
+          void handleToggleEngine();
+        }}
         errorCount={validation.errorCount}
       />
 

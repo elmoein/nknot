@@ -1,11 +1,12 @@
-import { Download } from 'lucide-react';
+import { Play, Square } from 'lucide-react';
 import type { WorkspaceTab } from '../types/nknot';
 
 interface TopBarProps {
   activeTab: WorkspaceTab;
   onSelectTab: (tab: WorkspaceTab) => void;
-  onExportBundle: () => void;
-  isExporting: boolean;
+  engineRunning: boolean;
+  engineBusy: boolean;
+  onToggleEngine: () => void;
   errorCount: number;
 }
 
@@ -13,14 +14,15 @@ const NAV_ITEMS: Array<{ id: WorkspaceTab; label: string }> = [
   { id: 'canvas', label: 'Canvas' },
   { id: 'validation', label: 'Validation' },
   { id: 'config', label: 'Config' },
-  { id: 'daemon', label: 'Go Daemon' },
+  { id: 'daemon', label: 'Source' },
 ];
 
 export function TopBar({
   activeTab,
   onSelectTab,
-  onExportBundle,
-  isExporting,
+  engineRunning,
+  engineBusy,
+  onToggleEngine,
   errorCount,
 }: TopBarProps) {
   return (
@@ -66,16 +68,32 @@ export function TopBar({
         })}
       </nav>
 
-      {/* Zone 3: Single primary action */}
+      {/* Zone 3: Single primary action (native Wails Go engine toggle) */}
       <div className="flex items-center shrink-0">
         <button
           type="button"
-          onClick={onExportBundle}
-          disabled={isExporting}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900"
+          onClick={onToggleEngine}
+          disabled={engineBusy}
+          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900 ${
+            engineRunning
+              ? 'bg-red-600 hover:bg-red-700 focus-visible:ring-red-600'
+              : 'bg-blue-600 hover:bg-blue-700 focus-visible:ring-blue-600'
+          }`}
         >
-          <Download className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>{isExporting ? 'Exporting...' : 'Export Bundle'}</span>
+          {engineRunning ? (
+            <Square className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+          ) : (
+            <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+          )}
+          <span>
+            {engineBusy
+              ? engineRunning
+                ? 'Stopping...'
+                : 'Starting...'
+              : engineRunning
+                ? 'Stop Engine'
+                : 'Start Engine'}
+          </span>
         </button>
       </div>
     </header>

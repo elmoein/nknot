@@ -15,8 +15,8 @@ permissions:
   contents: read
 
 jobs:
-  go-test:
-    name: Go Test & Vet (${{ matrix.os }})
+  core-test:
+    name: Go Core Test & Vet (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -36,22 +36,22 @@ jobs:
       - name: Tidy modules
         run: go mod tidy
 
-      - name: Run go vet
-        run: go vet ./...
+      - name: Vet decoupled core
+        run: go vet ./internal/... ./cmd/... ./mobile/...
 
-      - name: Run unit and integration tests
+      - name: Test decoupled core
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            go test -v ./...
+            go test -v ./internal/... ./cmd/... ./mobile/...
           else
-            go test -race -v ./...
+            go test -race -v ./internal/... ./cmd/... ./mobile/...
           fi
 
-  go-cross-compile:
-    name: Go Cross-Compile Matrix
-    runs-on: ubuntu-latest
-    needs: go-test
+  wails-macos-check:
+    name: Verify Wails Build (macOS arm64)
+    runs-on: macos-latest
+    needs: core-test
 
     steps:
       - name: Check out repository
@@ -63,26 +63,15 @@ jobs:
           go-version: '1.22'
           cache: false
 
-      - name: Tidy modules
-        run: go mod tidy
-
-      - name: Build macOS, Linux, and Windows binaries
-        run: make all
-
-  studio-build:
-    name: Studio Type-Check & Build
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Install dependencies
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.9.2
+
+      - name: Install frontend dependencies
         shell: bash
         run: |
           if [ -f package-lock.json ]; then
@@ -91,8 +80,11 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
-      - name: Run TypeScript type check
+      - name: Type-check frontend
         run: npm run lint
 
-      - name: Build production bundle
-        run: npm run build
+      - name: Tidy Go modules
+        run: go mod tidy
+
+      - name: Build native macOS .app bundle
+        run: wails build -clean -platform darwin/arm64

@@ -1,4 +1,5 @@
 import type { NknotDocument, ThemePreference } from '../types/nknot';
+import { wailsOpenNknotFile, wailsSaveNknotFile } from './wailsBridge';
 import { parseNknotJson, serializeToNknotJson } from './yaml';
 
 const DRAFT_STORAGE_KEY = 'nknot_topology_draft_v1';
@@ -105,10 +106,19 @@ export function triggerBlobDownload(filename: string, blob: Blob) {
 export async function saveNknotToDisk(
   doc: NknotDocument,
   saveAs = false
-): Promise<{ filename: string; method: 'fs-api' | 'download'; cancelled?: boolean }> {
+): Promise<{ filename: string; method: 'wails' | 'fs-api' | 'download'; cancelled?: boolean }> {
   const payload = serializeToNknotJson(doc);
   const safeBase = doc.name.trim().toLowerCase().replace(/[^a-z0-9-_]+/g, '-') || 'topology';
   const suggestedName = safeBase.endsWith('.nknot') ? safeBase : `${safeBase}.nknot`;
+
+  const wailsRes = await wailsSaveNknotFile(suggestedName, payload);
+  if (wailsRes.handled) {
+    return {
+      filename: wailsRes.filename || suggestedName,
+      method: 'wails',
+      cancelled: wailsRes.cancelled,
+    };
+  }
 
   if (typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
     try {
@@ -147,6 +157,14 @@ export async function openNknotFromDisk(): Promise<{
   error?: string;
   cancelled?: boolean;
 }> {
+  const wailsPayload = await wailsOpenNknotFile();
+  if (wailsPayload) {
+    if (wailsPayload.cancelled) return { cancelled: true };
+    const parsed = parseNknotJson(wailsPayload.content);
+    if (parsed.error) return { error: parsed.error };
+    return { doc: parsed.doc, filename: wailsPayload.filename };
+  }
+
   if (typeof window !== 'undefined' && typeof window.showOpenFilePicker === 'function') {
     try {
       const [handle] = await window.showOpenFilePicker({

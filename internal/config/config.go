@@ -90,13 +90,17 @@ func Validate(cfg *Config) error {
 		hubMap[h.ID] = h
 
 		if h.Listen != "" {
-			if _, _, err := net.SplitHostPort(h.Listen); err != nil {
+			_, port, err := net.SplitHostPort(h.Listen)
+			if err != nil {
 				return fmt.Errorf("invalid listen address %q on hub %q: %w", h.Listen, h.ID, err)
 			}
-			if prev, used := listenMap[h.Listen]; used {
-				return fmt.Errorf("listen address %q already bound by hub %q (conflict with %q)", h.Listen, prev, h.ID)
+			// Port 0 requests an OS-assigned ephemeral port, so multiple hubs may specify it.
+			if port != "0" {
+				if prev, used := listenMap[h.Listen]; used {
+					return fmt.Errorf("listen address %q already bound by hub %q (conflict with %q)", h.Listen, prev, h.ID)
+				}
+				listenMap[h.Listen] = h.ID
 			}
-			listenMap[h.Listen] = h.ID
 		}
 	}
 

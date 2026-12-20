@@ -1,4 +1,6 @@
 import apiServerGo from '../../internal/api/server.go?raw';
+import appGo from '../../app.go?raw';
+import ciYml from '../../.github/workflows/ci.yml?raw';
 import configGo from '../../internal/config/config.go?raw';
 import directGo from '../../internal/hubs/direct/direct.go?raw';
 import forwarderGo from '../../internal/hubs/forwarder/forwarder.go?raw';
@@ -16,7 +18,8 @@ import releaseYml from '../../.github/workflows/release.yml?raw';
 import routerGo from '../../internal/hubs/router/router.go?raw';
 import socks5Go from '../../internal/hubs/socks5/socks5.go?raw';
 import sshGo from '../../internal/hubs/ssh/ssh.go?raw';
-import ciYml from '../../.github/workflows/ci.yml?raw';
+import wailsJson from '../../wails.json?raw';
+import wailsMainGo from '../../main.go?raw';
 import wireguardGo from '../../internal/hubs/wireguard/wireguard.go?raw';
 import type { NknotDocument } from '../types/nknot';
 import { serializeToNknotJson, serializeToYaml } from './yaml';
@@ -35,15 +38,33 @@ export interface GeneratedFile {
 export function generateGoDaemonBundle(doc: NknotDocument): GeneratedFile[] {
   return [
     {
+      path: 'wails.json',
+      language: 'json',
+      summary: 'Wails v2 desktop configuration bundling the embedded React frontend.',
+      content: wailsJson,
+    },
+    {
+      path: 'main.go',
+      language: 'go',
+      summary: 'Wails v2 native entry point embedding dist/ via embed.FS.',
+      content: wailsMainGo,
+    },
+    {
+      path: 'app.go',
+      language: 'go',
+      summary: 'Native Wails Go-to-JS bindings for the embedded Hub engine and OS file dialogs.',
+      content: appGo,
+    },
+    {
       path: 'go.mod',
       language: 'gomod',
-      summary: 'Go 1.22 module definition (real file at repo root).',
+      summary: 'Go 1.22 module definition (Wails v2 + decoupled pure-Go core).',
       content: goMod,
     },
     {
       path: 'Makefile',
       language: 'makefile',
-      summary: 'Cross-compilation targets prioritizing macOS (arm64/amd64), then Linux, Windows, and Android.',
+      summary: 'Wails desktop builds (macOS first, Windows, Linux), headless CLI, and Android gomobile.',
       content: makefile,
     },
     {
