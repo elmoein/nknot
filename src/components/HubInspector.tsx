@@ -117,13 +117,13 @@ export function HubInspector({
               />
               <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {health?.status === 'ok'
-                  ? `Working${health.latencyMs > 0 ? ` · ${health.latencyMs} ms` : ''}`
+                  ? `Working · ${health.latencyMs > 0 ? `${health.latencyMs} ms` : '<1 ms'}`
                   : health?.status === 'fail'
                     ? 'Not working'
                     : health?.status === 'testing'
                       ? 'Testing…'
                       : health?.status === 'warn'
-                        ? 'Needs attention'
+                        ? 'Unverified / Warning'
                         : 'Not tested'}
               </span>
             </div>

@@ -953,12 +953,12 @@ export function HubCanvas({
                         probe.status === 'ok'
                           ? probe.latencyMs > 0
                             ? `${probe.latencyMs} ms`
-                            : 'OK'
+                            : '<1 ms'
                           : probe.status === 'fail'
                             ? 'Failed'
                             : probe.status === 'testing'
                               ? 'Testing'
-                              : 'Issue';
+                              : 'Unverified';
                       return (
                         <span
                           title={probe.message}
