@@ -15,6 +15,7 @@ import (
 type Config struct {
 	Log       map[string]any   `json:"log"`
 	Inbounds  []map[string]any `json:"inbounds,omitempty"`
+	Endpoints []map[string]any `json:"endpoints,omitempty"`
 	Outbounds []map[string]any `json:"outbounds"`
 	Route     map[string]any   `json:"route"`
 }
@@ -60,13 +61,14 @@ func Compile(cfg *config.Config) (*Config, error) {
 	}
 
 	inbounds := make([]map[string]any, 0)
+	endpoints := make([]map[string]any, 0)
 	outbounds := make([]map[string]any, 0, len(cfg.Hubs)+1)
 	rules := make([]map[string]any, 0)
 
-	// Map each Hub ID to the outbound tag that represents its exact layer access.
+	// Map each Hub ID to the outbound or endpoint tag that represents its exact layer access.
 	layerOutbound := make(map[string]string, len(cfg.Hubs))
 
-	// First pass: emit outbounds for every non-router Hub.
+	// First pass: emit endpoints/outbounds for every non-router Hub.
 	for _, h := range cfg.Hubs {
 		if h.Type == "router" {
 			continue
@@ -81,6 +83,18 @@ func Compile(cfg *config.Config) (*Config, error) {
 			} else {
 				layerOutbound[h.ID] = "nknot-direct"
 			}
+			continue
+		}
+
+		// sing-box 1.11+ configures WireGuard under top-level "endpoints"
+		// (the legacy wireguard outbound was removed in 1.13+).
+		if h.Type == "wireguard" {
+			ep, err := buildWireGuardEndpoint(h, detour)
+			if err != nil {
+				return nil, fmt.Errorf("hub %q (%s): %w", h.ID, h.Type, err)
+			}
+			endpoints = append(endpoints, ep)
+			layerOutbound[h.ID] = h.ID
 			continue
 		}
 
@@ -159,6 +173,7 @@ func Compile(cfg *config.Config) (*Config, error) {
 			"timestamp": true,
 		},
 		Inbounds:  inbounds,
+		Endpoints: endpoints,
 		Outbounds: outbounds,
 		Route: map[string]any{
 			"rules": rules,
@@ -298,44 +313,6 @@ func buildOutbound(h config.HubSpec, detour string) (map[string]any, error) {
 			ob["password"] = c.Password
 		} else if c.PrivateKeyPath != "" {
 			ob["private_key_path"] = c.PrivateKeyPath
-		}
-		return ob, nil
-
-	case "wireguard":
-		var c struct {
-			PrivateKey    string `json:"privateKey"`
-			Address       string `json:"address"`
-			MTU           int    `json:"mtu"`
-			PeerPublicKey string `json:"peerPublicKey"`
-			PresharedKey  string `json:"presharedKey"`
-			Endpoint      string `json:"endpoint"`
-		}
-		_ = json.Unmarshal(h.Config, &c)
-		host, portStr, err := net.SplitHostPort(strings.TrimSpace(c.Endpoint))
-		if err != nil {
-			return nil, fmt.Errorf("invalid WireGuard endpoint %q", c.Endpoint)
-		}
-		port, err := strconv.Atoi(portStr)
-		if err != nil || port < 1 || port > 65535 {
-			return nil, fmt.Errorf("invalid WireGuard endpoint port %q", portStr)
-		}
-		addrs := splitCSV(c.Address)
-		if len(addrs) == 0 {
-			addrs = []string{"10.0.0.2/32"}
-		}
-		mtu := c.MTU
-		if mtu <= 0 {
-			mtu = 1420
-		}
-		ob["type"] = "wireguard"
-		ob["server"] = host
-		ob["server_port"] = port
-		ob["local_address"] = addrs
-		ob["private_key"] = strings.TrimSpace(c.PrivateKey)
-		ob["peer_public_key"] = strings.TrimSpace(c.PeerPublicKey)
-		ob["mtu"] = mtu
-		if strings.TrimSpace(c.PresharedKey) != "" {
-			ob["pre_shared_key"] = strings.TrimSpace(c.PresharedKey)
 		}
 		return ob, nil
 
@@ -481,6 +458,69 @@ func buildOutbound(h config.HubSpec, detour string) (map[string]any, error) {
 	default:
 		return nil, fmt.Errorf("unsupported hub type %q", h.Type)
 	}
+}
+
+func buildWireGuardEndpoint(h config.HubSpec, detour string) (map[string]any, error) {
+	var c struct {
+		PrivateKey          string `json:"privateKey"`
+		Address             string `json:"address"`
+		MTU                 int    `json:"mtu"`
+		PeerPublicKey       string `json:"peerPublicKey"`
+		PresharedKey        string `json:"presharedKey"`
+		Endpoint            string `json:"endpoint"`
+		AllowedIPs          string `json:"allowedIps"`
+		PersistentKeepalive int    `json:"persistentKeepalive"`
+	}
+	_ = json.Unmarshal(h.Config, &c)
+
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(c.Endpoint))
+	if err != nil {
+		return nil, fmt.Errorf("invalid WireGuard endpoint %q", c.Endpoint)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("invalid WireGuard endpoint port %q", portStr)
+	}
+
+	addrs := splitCSV(c.Address)
+	if len(addrs) == 0 {
+		addrs = []string{"10.0.0.2/32"}
+	}
+	allowedIPs := splitCSV(c.AllowedIPs)
+	if len(allowedIPs) == 0 {
+		allowedIPs = []string{"0.0.0.0/0", "::/0"}
+	}
+	mtu := c.MTU
+	if mtu <= 0 {
+		mtu = 1408
+	}
+
+	peer := map[string]any{
+		"address":     host,
+		"port":        port,
+		"public_key":  strings.TrimSpace(c.PeerPublicKey),
+		"allowed_ips": allowedIPs,
+	}
+	if psk := strings.TrimSpace(c.PresharedKey); psk != "" {
+		peer["pre_shared_key"] = psk
+	}
+	if c.PersistentKeepalive > 0 {
+		peer["persistent_keepalive_interval"] = c.PersistentKeepalive
+	}
+
+	ep := map[string]any{
+		"type":        "wireguard",
+		"tag":         h.ID,
+		"system":      false,
+		"mtu":         mtu,
+		"address":     addrs,
+		"private_key": strings.TrimSpace(c.PrivateKey),
+		"peers":       []map[string]any{peer},
+	}
+	if detour != "" {
+		ep["detour"] = detour
+	}
+	return ep, nil
 }
 
 func buildTransport(transport, path, serviceName, host string) map[string]any {

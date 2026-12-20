@@ -49,13 +49,35 @@ func TestCompileLayeredDetourChain(t *testing.T) {
 		t.Fatalf("Compile: %v", err)
 	}
 
+	if len(compiled.Endpoints) != 1 {
+		t.Fatalf("expected 1 wireguard endpoint, got %d", len(compiled.Endpoints))
+	}
+	ep := compiled.Endpoints[0]
+	if ep["type"] != "wireguard" || ep["tag"] != "server-b" || ep["system"] != false {
+		t.Fatalf("unexpected wireguard endpoint: %+v", ep)
+	}
+	if got := ep["detour"]; got != "server-a" {
+		t.Fatalf("expected server-b detour server-a, got %v", got)
+	}
+	peers, ok := ep["peers"].([]map[string]any)
+	if !ok || len(peers) != 1 {
+		t.Fatalf("expected 1 wireguard peer, got %+v", ep["peers"])
+	}
+	if peers[0]["address"] != "198.51.100.20" || peers[0]["port"] != 51820 || peers[0]["public_key"] != "BBBB" {
+		t.Fatalf("unexpected wireguard peer: %+v", peers[0])
+	}
+	allowed, _ := peers[0]["allowed_ips"].([]string)
+	if len(allowed) != 2 || allowed[0] != "0.0.0.0/0" || allowed[1] != "::/0" {
+		t.Fatalf("unexpected wireguard allowed_ips: %+v", peers[0]["allowed_ips"])
+	}
+
 	byTag := map[string]map[string]any{}
 	for _, ob := range compiled.Outbounds {
 		byTag[ob["tag"].(string)] = ob
 	}
 
-	if got := byTag["server-b"]["detour"]; got != "server-a" {
-		t.Fatalf("expected server-b detour server-a, got %v", got)
+	if _, exists := byTag["server-b"]; exists {
+		t.Fatalf("wireguard hub server-b must not be emitted in legacy outbounds")
 	}
 	if got := byTag["server-c"]["detour"]; got != "server-b" {
 		t.Fatalf("expected server-c detour server-b, got %v", got)

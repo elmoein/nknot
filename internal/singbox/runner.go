@@ -14,11 +14,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 )
+
+var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+
+func stripANSI(s string) string {
+	return ansiEscapeRe.ReplaceAllString(s, "")
+}
 
 // CoreInfo describes the installed external sing-box binary and its runtime state.
 type CoreInfo struct {
@@ -148,7 +155,7 @@ func (r *Runner) Start(parentCtx context.Context, configJSON []byte) error {
 	checkCtx, checkCancel := context.WithTimeout(parentCtx, 8*time.Second)
 	defer checkCancel()
 	if out, err := exec.CommandContext(checkCtx, binPath, "check", "-c", cfgPath).CombinedOutput(); err != nil {
-		msg := strings.TrimSpace(string(out))
+		msg := strings.TrimSpace(stripANSI(string(out)))
 		if msg == "" {
 			msg = err.Error()
 		}
@@ -241,7 +248,7 @@ func (r *Runner) Stop() error {
 }
 
 func (r *Runner) appendLog(line string) {
-	trimmed := strings.TrimSpace(line)
+	trimmed := strings.TrimSpace(stripANSI(line))
 	if trimmed == "" {
 		return
 	}
