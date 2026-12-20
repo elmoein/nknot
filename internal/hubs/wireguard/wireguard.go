@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"sync"
-	"time"
 
 	"nknot/internal/config"
 	"nknot/internal/hub"
@@ -87,16 +86,10 @@ func (h *Hub) Stop() error {
 	return nil
 }
 
-// Dial routes traffic through the WireGuard netstack transport.
-// Integration point: replace the fallback dial with netstack.DialContext after adding
-// golang.zx2c4.com/wireguard/tun/netstack to go.mod.
-func (h *Hub) Dial(ctx context.Context, network, address string) (net.Conn, error) {
-	h.mu.RLock()
-	next := h.next
-	h.mu.RUnlock()
-	if next != nil {
-		return next.Dial(ctx, network, address)
-	}
-	d := net.Dialer{Timeout: 15 * time.Second}
-	return d.DialContext(ctx, network, address)
+// Dial fails closed instead of silently leaking plaintext traffic when the userspace
+// WireGuard engine is not yet linked.
+// Integration point: construct a wireguard-go device + gVisor netstack whose endpoint
+// transport dials strictly via h.next (the previous layer / underlay provider).
+func (h *Hub) Dial(_ context.Context, _, _ string) (net.Conn, error) {
+	return nil, fmt.Errorf("wireguard hub %q cannot pass traffic yet: userspace wireguard-go netstack engine is not compiled into this build (failing closed to prevent unencrypted leak)", h.id)
 }

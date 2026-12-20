@@ -151,7 +151,7 @@ export interface HubNode {
   label: string;
   /** Optional inbound listener address (e.g., "0.0.0.0:1080" or "127.0.0.1:1081"). */
   listen: string;
-  /** Outbound next hub ID for linear chaining (empty for terminal exits or routers). */
+  /** Next layer Hub ID that connects exclusively through this Hub (provider -> consumer). */
   next: string;
   /** Canvas node position in graph coordinate space. */
   position: {
@@ -250,7 +250,8 @@ export interface ValidationIssue {
     | 'MISSING_FIELD'
     | 'NO_EXIT_HUB'
     | 'NO_LISTENER'
-    | 'UNREACHABLE_FROM_ENTRY';
+    | 'UNREACHABLE_FROM_ENTRY'
+    | 'ENGINE_STUB';
   message: string;
   detail: string;
   hubIds: string[];

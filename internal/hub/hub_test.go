@@ -2,8 +2,10 @@ package hub_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +13,9 @@ import (
 	"nknot/internal/hub"
 	"nknot/internal/hubs/direct"
 	"nknot/internal/hubs/forwarder"
+	"nknot/internal/hubs/proxycore"
 	"nknot/internal/hubs/socks5"
+	"nknot/internal/hubs/wireguard"
 )
 
 func TestCycleDetectionRejectsLoop(t *testing.T) {
@@ -40,8 +44,10 @@ func TestDuplicateListenerRejected(t *testing.T) {
 	}
 }
 
-func TestSocks5ForwarderDirectChain(t *testing.T) {
-	// Start a local TCP echo target representing the remote destination.
+// TestLayeredProviderChain verifies that A -> B -> C means:
+// Layer 1 (A: Direct) provides connection to Layer 2 (B: Forwarder),
+// which provides connection to Layer 3 (C: SOCKS5 inbound entry).
+func TestLayeredProviderChain(t *testing.T) {
 	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen echo: %v", err)
@@ -78,12 +84,18 @@ func TestSocks5ForwarderDirectChain(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	fwdCfg, _ := json.Marshal(map[string]any{
+		"network":        "tcp",
+		"targetAddress":  echoLn.Addr().String(),
+		"timeoutSeconds": 10,
+	})
+
 	cfg := &config.Config{
-		Name: "integration-chain",
+		Name: "layered-chain",
 		Hubs: []config.HubSpec{
-			{ID: "entry-socks", Type: "socks5", Listen: "127.0.0.1:0", Next: "mid-fwd"},
-			{ID: "mid-fwd", Type: "forwarder", Listen: "127.0.0.1:0", Next: "exit-direct"},
-			{ID: "exit-direct", Type: "direct"},
+			{ID: "base-direct", Type: "direct", Next: "layer2-fwd"},
+			{ID: "layer2-fwd", Type: "forwarder", Listen: "127.0.0.1:0", Next: "layer3-socks", Config: fwdCfg},
+			{ID: "layer3-socks", Type: "socks5", Listen: "127.0.0.1:0"},
 		},
 	}
 	if err := config.Validate(cfg); err != nil {
@@ -94,17 +106,18 @@ func TestSocks5ForwarderDirectChain(t *testing.T) {
 	}
 	defer manager.StopAll()
 
-	entry, ok := manager.Get("entry-socks")
+	top, ok := manager.Get("layer3-socks")
 	if !ok {
-		t.Fatal("missing entry-socks hub")
+		t.Fatal("missing layer3-socks hub")
 	}
-	conn, err := entry.Dial(ctx, "tcp", echoLn.Addr().String())
+	// Dialing layer3-socks must route through layer2-fwd (to echoLn) via base-direct.
+	conn, err := top.Dial(ctx, "tcp", "ignored.invalid:9999")
 	if err != nil {
-		t.Fatalf("dial through chain: %v", err)
+		t.Fatalf("dial through layered chain: %v", err)
 	}
 	defer conn.Close()
 
-	payload := []byte("nknot-chain-ok")
+	payload := []byte("nknot-layer-ok")
 	if _, err := conn.Write(payload); err != nil {
 		t.Fatalf("write: %v", err)
 	}
@@ -114,5 +127,26 @@ func TestSocks5ForwarderDirectChain(t *testing.T) {
 	}
 	if string(buf) != string(payload) {
 		t.Fatalf("expected %q, got %q", payload, buf)
+	}
+}
+
+func TestStubbedEnginesFailClosed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	wg, err := wireguard.New(config.HubSpec{ID: "wg-1", Type: "wireguard"})
+	if err != nil {
+		t.Fatalf("wireguard.New: %v", err)
+	}
+	if _, err := wg.Dial(ctx, "tcp", "1.1.1.1:443"); err == nil || !strings.Contains(err.Error(), "wireguard-go") {
+		t.Fatalf("expected fail-closed wireguard error, got %v", err)
+	}
+
+	vl, err := proxycore.New(config.HubSpec{ID: "vless-1", Type: "vless"})
+	if err != nil {
+		t.Fatalf("proxycore.New: %v", err)
+	}
+	if _, err := vl.Dial(ctx, "tcp", "1.1.1.1:443"); err == nil || !strings.Contains(err.Error(), "sing-box") {
+		t.Fatalf("expected fail-closed vless error, got %v", err)
 	}
 }

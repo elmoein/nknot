@@ -24,7 +24,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TOPOLOGY_PRESETS } from '../lib/presets';
 import { PROTOCOL_MAP, getProtocolSummaryLine } from '../lib/protocols';
 import { SHAREABLE_HUB_TYPES } from '../lib/shareUri';
-import { buildEdges } from '../lib/validator';
+import { buildEdges, computeHubLayers } from '../lib/validator';
 import type {
   ChainDefinition,
   GraphEdge,
@@ -172,6 +172,7 @@ export function HubCanvas({
   } | null>(null);
 
   const edges = useMemo(() => buildEdges(hubs), [hubs]);
+  const layerMap = useMemo(() => computeHubLayers(hubs), [hubs]);
   const hubMap = useMemo(() => new Map(hubs.map((h) => [h.id, h])), [hubs]);
   const traceNodeSet = useMemo(() => new Set(traceState.nodeIds), [traceState.nodeIds]);
   const traceEdgeSet = useMemo(() => new Set(traceState.edgeKeys), [traceState.edgeKeys]);
@@ -902,11 +903,11 @@ export function HubCanvas({
                 }}
                 className={`absolute top-0 left-0 bg-white dark:bg-slate-900 border rounded-lg transition-[border-color,box-shadow] cursor-move ${borderClass}`}
               >
-                {/* Inbound Port Handle */}
+                {/* Underlay Port Handle (connection from previous layer) */}
                 <button
                   type="button"
-                  aria-label={`Connect inbound to ${hub.id}`}
-                  title="Inbound port (drop outgoing wire here)"
+                  aria-label={`Underlay input for ${hub.id}`}
+                  title="Underlay input (receives connection from previous layer)"
                   onMouseUp={(e) => {
                     if (connecting && connecting.fromId !== hub.id) {
                       e.stopPropagation();
@@ -980,15 +981,36 @@ export function HubCanvas({
                   </div>
 
                   <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
-                    {hasListener ? (
-                      <span className="font-mono tabular-nums text-blue-700 dark:text-blue-400 truncate">
-                        In {hub.listen}
-                      </span>
-                    ) : (
-                      <span className="text-slate-400 dark:text-slate-500 truncate">
-                        Internal hop
-                      </span>
-                    )}
+                    {(() => {
+                      const info = layerMap.get(hub.id);
+                      const layerTag = info ? `L${info.layer}` : 'L1';
+                      const prevLabel =
+                        info && info.providers.length > 0
+                          ? `via ${info.providers[0]}`
+                          : 'Base';
+                      if (hasListener) {
+                        return (
+                          <span
+                            title={`${layerTag} (${prevLabel}) · Local listener ${hub.listen}`}
+                            className="font-mono tabular-nums text-blue-700 dark:text-blue-400 truncate"
+                          >
+                            {layerTag} · {hub.listen}
+                          </span>
+                        );
+                      }
+                      return (
+                        <span
+                          title={
+                            info && info.providers.length > 0
+                              ? `Connects only through ${info.providers.join(', ')}`
+                              : 'Base layer (connects via host network)'
+                          }
+                          className="font-mono text-slate-500 dark:text-slate-400 truncate"
+                        >
+                          {layerTag} · {prevLabel}
+                        </span>
+                      );
+                    })()}
                     {isCycle ? (
                       <span className="inline-flex items-center gap-1 font-medium text-red-600 dark:text-red-400 shrink-0">
                         <AlertTriangle className="w-3 h-3" aria-hidden="true" />
@@ -1014,21 +1036,19 @@ export function HubCanvas({
                   </div>
                 </div>
 
-                {/* Outbound Port Handle (hidden on terminal Direct Exit) */}
-                {hub.type !== 'direct' ? (
-                  <button
-                    type="button"
-                    aria-label={`Drag outbound link from ${hub.id}`}
-                    title="Drag to chain next Hub"
-                    onMouseDown={(e) => {
-                      e.stopPropagation();
-                      const pt = toCanvasCoords(e.clientX, e.clientY);
-                      setConnecting({ fromId: hub.id, mouseX: pt.x, mouseY: pt.y });
-                    }}
-                    style={{ top: PORT_Y_OFFSET - 7 }}
-                    className="absolute -right-[7px] w-3.5 h-3.5 rounded-full bg-white dark:bg-slate-900 border-2 border-blue-600 dark:border-blue-400 hover:bg-blue-600 dark:hover:bg-blue-400 hover:scale-125 transition-transform cursor-crosshair"
-                  />
-                ) : null}
+                {/* Provider Output Port Handle (connects to the next layer above) */}
+                <button
+                  type="button"
+                  aria-label={`Provide connection from ${hub.id} to next layer`}
+                  title="Drag to provide connection to the next layer"
+                  onMouseDown={(e) => {
+                    e.stopPropagation();
+                    const pt = toCanvasCoords(e.clientX, e.clientY);
+                    setConnecting({ fromId: hub.id, mouseX: pt.x, mouseY: pt.y });
+                  }}
+                  style={{ top: PORT_Y_OFFSET - 7 }}
+                  className="absolute -right-[7px] w-3.5 h-3.5 rounded-full bg-white dark:bg-slate-900 border-2 border-blue-600 dark:border-blue-400 hover:bg-blue-600 dark:hover:bg-blue-400 hover:scale-125 transition-transform cursor-crosshair"
+                />
               </div>
             );
           })}

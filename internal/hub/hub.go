@@ -26,11 +26,11 @@ type Hub interface {
 	Stop() error
 
 	// Dial opens an outbound connection through this hub's protocol.
-	// If a next hub is attached, this hub must dial its transport via the next hub.
+	// If a previous layer (underlay) is attached, this hub MUST dial its transport strictly via it.
 	Dial(ctx context.Context, network, address string) (net.Conn, error)
 
-	// AttachNext connects the outbound transport of this hub to the next hub in the chain.
-	AttachNext(next Hub)
+	// AttachNext attaches the previous layer (underlay provider) that supplies this hub's connection.
+	AttachNext(underlay Hub)
 }
 
 // RouterCapable is optionally implemented by Hubs that route to multiple downstream Hubs.
@@ -99,12 +99,20 @@ func (m *Manager) Apply(ctx context.Context, cfg *config.Config) error {
 		nextHubs[spec.ID] = h
 	}
 
-	// Step 2: attach outbound next links and multi-branch router targets.
+	// Step 2: wire layered protocol stacks (provider -> consumer) and router targets.
+	// Clear previous underlay links first so removed edges do not linger on reused Hubs.
+	for _, h := range nextHubs {
+		h.AttachNext(nil)
+	}
+	// On the canvas, A -> B (A.Next == B) means layer A provides the transport connection
+	// for layer B, so B dials exclusively through A (B.AttachNext(A)).
 	for _, spec := range cfg.Hubs {
 		h := nextHubs[spec.ID]
 		if spec.Next != "" {
-			if target, ok := nextHubs[spec.Next]; ok {
-				h.AttachNext(target)
+			if consumer, ok := nextHubs[spec.Next]; ok {
+				if _, isRouter := consumer.(RouterCapable); !isRouter {
+					consumer.AttachNext(h)
+				}
 			}
 		}
 		if rc, ok := h.(RouterCapable); ok {

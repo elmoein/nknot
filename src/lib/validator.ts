@@ -9,6 +9,55 @@ import type {
 
 const LISTEN_REGEX = /^(\[[\da-fA-F:]+\]|[\w.-]+|\*):(\d{1,5})$/;
 
+export const STUBBED_PROTOCOLS = new Set(['wireguard', 'vless', 'vmess', 'shadowsocks', 'trojan']);
+
+export interface HubLayerInfo {
+  layer: number;
+  providers: string[];
+}
+
+/**
+ * Computes each Hub's layer depth from provider -> consumer edges (A -> B means B runs over A).
+ * Layer 1 hubs have no previous layer and dial the host network directly.
+ */
+export function computeHubLayers(hubs: HubNode[]): Map<string, HubLayerInfo> {
+  const providersByHub = new Map<string, string[]>();
+  const hubIds = new Set(hubs.map((h) => h.id));
+  for (const h of hubs) {
+    providersByHub.set(h.id, []);
+  }
+  for (const h of hubs) {
+    if (h.type !== 'router' && h.next && hubIds.has(h.next) && h.next !== h.id) {
+      const target = hubs.find((x) => x.id === h.next);
+      if (target && target.type !== 'router') {
+        providersByHub.get(h.next)?.push(h.id);
+      }
+    }
+  }
+
+  const memo = new Map<string, number>();
+  const visiting = new Set<string>();
+  const getDepth = (id: string): number => {
+    if (memo.has(id)) return memo.get(id)!;
+    if (visiting.has(id)) return 1;
+    visiting.add(id);
+    const providers = providersByHub.get(id) ?? [];
+    const d = providers.length === 0 ? 1 : 1 + Math.max(...providers.map(getDepth));
+    visiting.delete(id);
+    memo.set(id, d);
+    return d;
+  };
+
+  const out = new Map<string, HubLayerInfo>();
+  for (const h of hubs) {
+    out.set(h.id, {
+      layer: getDepth(h.id),
+      providers: providersByHub.get(h.id) ?? [],
+    });
+  }
+  return out;
+}
+
 export function buildEdges(hubs: HubNode[]): GraphEdge[] {
   const edges: GraphEdge[] = [];
   const hubIds = new Set(hubs.map((h) => h.id));
@@ -77,6 +126,16 @@ export function traceFromHub(hubs: HubNode[], startId: string): {
   endedAt: 'direct' | 'remote' | 'dead-end' | 'cycle' | 'missing';
 } {
   const map = new Map(hubs.map((h) => [h.id, h]));
+  const providersByHub = new Map<string, string[]>();
+  for (const h of hubs) {
+    providersByHub.set(h.id, []);
+  }
+  for (const h of hubs) {
+    if (h.type !== 'router' && h.next && map.has(h.next) && h.next !== h.id) {
+      providersByHub.get(h.next)?.push(h.id);
+    }
+  }
+
   const nodeIds: string[] = [];
   const edgeKeys: string[] = [];
   const visited = new Set<string>();
@@ -93,8 +152,12 @@ export function traceFromHub(hubs: HubNode[], startId: string): {
     visited.add(currentId);
     nodeIds.push(currentId);
 
-    if (node.type === 'direct') {
-      return { nodeIds, edgeKeys, hasCycle: false, endedAt: 'direct' };
+    const providers = providersByHub.get(currentId) ?? [];
+    if (providers.length > 0) {
+      const prevId = providers[0];
+      edgeKeys.push(`${prevId}->${currentId}:next`);
+      currentId = prevId;
+      continue;
     }
 
     if (node.type === 'router') {
@@ -109,16 +172,16 @@ export function traceFromHub(hubs: HubNode[], startId: string): {
         isDefault ? `${node.id}->${nextId}:default` : `${node.id}->${nextId}:${matchedRule?.id ?? ''}`
       );
       currentId = nextId;
-    } else {
-      if (!node.next) {
-        const isRemote = ['vless', 'vmess', 'shadowsocks', 'trojan', 'wireguard', 'ssh'].includes(
-          node.type
-        );
-        return { nodeIds, edgeKeys, hasCycle: false, endedAt: isRemote ? 'remote' : 'dead-end' };
-      }
-      edgeKeys.push(`${node.id}->${node.next}:next`);
-      currentId = node.next;
+      continue;
     }
+
+    if (node.type === 'direct') {
+      return { nodeIds, edgeKeys, hasCycle: false, endedAt: 'direct' };
+    }
+    const isRemote = ['vless', 'vmess', 'shadowsocks', 'trojan', 'wireguard', 'ssh', 'forwarder'].includes(
+      node.type
+    );
+    return { nodeIds, edgeKeys, hasCycle: false, endedAt: isRemote ? 'remote' : 'direct' };
   }
 
   return { nodeIds, edgeKeys, hasCycle: false, endedAt: 'dead-end' };
@@ -295,6 +358,19 @@ export function validateTopology(doc: NknotDocument): ValidationReport {
         });
       }
     }
+    if (STUBBED_PROTOCOLS.has(hub.type)) {
+      issues.push({
+        id: `engine-stub-${hub.id}`,
+        severity: 'warning',
+        code: 'ENGINE_STUB',
+        message: `${hub.type.toUpperCase()} Go engine not linked yet`,
+        detail:
+          hub.type === 'wireguard'
+            ? 'This build fails closed for WireGuard instead of leaking plaintext traffic until wireguard-go netstack is compiled into go.mod.'
+            : `This build fails closed for ${hub.type.toUpperCase()} instead of leaking plaintext traffic until sing-box / xray-core is compiled into go.mod.`,
+        hubIds: [hub.id],
+      });
+    }
   }
 
   // DFS cycle detection across the entire directed Hub graph
@@ -384,19 +460,34 @@ export function validateTopology(doc: NknotDocument): ValidationReport {
     });
   }
 
-  // Reachability from entry hubs
+  // Reachability in layered provider->consumer order: a listener reaches its underlay chain
+  // backwards (top -> middle -> base) AND any consumers forward (base -> middle -> top).
+  const reverseAdj = new Map<string, string[]>();
+  for (const h of doc.hubs) {
+    reverseAdj.set(h.id, []);
+  }
+  for (const h of doc.hubs) {
+    for (const target of getOutgoingTargets(h)) {
+      if (hubMap.has(target)) {
+        reverseAdj.get(target)?.push(h.id);
+      }
+    }
+  }
   const reachable = new Set<string>();
-  const markReachable = (id: string) => {
+  const markConnected = (id: string) => {
     if (reachable.has(id)) return;
     reachable.add(id);
     const hub = hubMap.get(id);
     if (!hub) return;
     for (const target of getOutgoingTargets(hub)) {
-      if (hubMap.has(target)) markReachable(target);
+      if (hubMap.has(target)) markConnected(target);
+    }
+    for (const provider of reverseAdj.get(id) ?? []) {
+      markConnected(provider);
     }
   };
   for (const entryId of entryHubIds) {
-    markReachable(entryId);
+    markConnected(entryId);
   }
   for (const hub of doc.hubs) {
     if (entryHubIds.length > 0 && !reachable.has(hub.id)) {
@@ -404,8 +495,8 @@ export function validateTopology(doc: NknotDocument): ValidationReport {
         id: `unreachable-${hub.id}`,
         severity: 'warning',
         code: 'UNREACHABLE_FROM_ENTRY',
-        message: `Hub "${hub.id}" is not reachable from any listener`,
-        detail: 'Connect an upstream Hub to it, or assign an inbound listener port directly on this Hub.',
+        message: `Hub "${hub.id}" is not connected to any listener chain`,
+        detail: 'Connect this Hub into the same layered chain as your local SOCKS5/HTTP listener, or add a listen port on this Hub.',
         hubIds: [hub.id],
       });
     }

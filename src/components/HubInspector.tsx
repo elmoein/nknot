@@ -1,7 +1,7 @@
 import { Activity, Copy, Plus, QrCode, Route, Share2, Trash2, X } from 'lucide-react';
 import { PROTOCOL_MAP } from '../lib/protocols';
 import { SHAREABLE_HUB_TYPES } from '../lib/shareUri';
-import { isValidHostPort } from '../lib/validator';
+import { STUBBED_PROTOCOLS, computeHubLayers, isValidHostPort } from '../lib/validator';
 import type { WailsHubStats } from '../lib/wailsBridge';
 import type {
   DirectConfig,
@@ -67,6 +67,8 @@ export function HubInspector({
 
   const meta = PROTOCOL_MAP[hub.type];
   const otherHubs = allHubs.filter((h) => h.id !== hub.id);
+  const layerInfo = computeHubLayers(allHubs).get(hub.id);
+  const isStubbedEngine = STUBBED_PROTOCOLS.has(hub.type);
   const listenInvalid = hub.listen.trim().length > 0 && !isValidHostPort(hub.listen);
   const listenConflict =
     hub.listen.trim().length > 0 &&
@@ -157,6 +159,13 @@ export function HubInspector({
               <span>{stats.activeConns} conns</span>
             </div>
           ) : null}
+          {isStubbedEngine ? (
+            <p className="pt-1.5 border-t border-slate-200 dark:border-slate-800 text-[11px] text-amber-700 dark:text-amber-400">
+              {hub.type === 'wireguard'
+                ? 'Engine notice: wireguard-go netstack is not linked in this build yet, so this Hub fails closed instead of leaking plaintext traffic.'
+                : `Engine notice: ${meta.shortName} Go engine (sing-box / xray-core) is not linked in this build yet, so this Hub fails closed instead of leaking plaintext traffic.`}
+            </p>
+          ) : null}
         </section>
 
         {/* Identity & Inbound Listener */}
@@ -225,15 +234,32 @@ export function HubInspector({
               </p>
             ) : (
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Leave empty for internal chain hops. Exposing a port lets clients enter mid-chain.
+                Optional local port (e.g. 127.0.0.1:1080) so your apps enter this layer and exit through every previous layer.
               </p>
             )}
           </div>
 
-          {hub.type !== 'direct' && hub.type !== 'router' ? (
+          <div className="p-2.5 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500 dark:text-slate-400">Layer</span>
+              <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                L{layerInfo?.layer ?? 1}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500 dark:text-slate-400">Previous layer (underlay)</span>
+              <span className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                {layerInfo && layerInfo.providers.length > 0
+                  ? layerInfo.providers.join(', ')
+                  : 'Host network'}
+              </span>
+            </div>
+          </div>
+
+          {hub.type !== 'router' ? (
             <div>
               <label htmlFor="hub-next-select" className={labelCls}>
-                Next Hub (outbound chain)
+                Provides connection to (next layer)
               </label>
               <select
                 id="hub-next-select"
@@ -241,7 +267,7 @@ export function HubInspector({
                 onChange={(e) => onUpdateHub(hub.id, { next: e.target.value })}
                 className={inputCls}
               >
-                <option value="">None (dial host network directly)</option>
+                <option value="">None (top layer)</option>
                 {otherHubs.map((target) => (
                   <option key={target.id} value={target.id}>
                     {target.id} ({PROTOCOL_MAP[target.type].shortName})

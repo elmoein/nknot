@@ -210,16 +210,51 @@ func (h *Hub) clientHandshake(conn net.Conn, address string) error {
 	if err != nil {
 		return err
 	}
-	_, err = conn.Write([]byte{0x05, 0x01, 0x00})
+	if h.opts.Username != "" {
+		_, err = conn.Write([]byte{0x05, 0x02, 0x00, 0x02})
+	} else {
+		_, err = conn.Write([]byte{0x05, 0x01, 0x00})
+	}
 	if err != nil {
 		return err
 	}
 	resp := make([]byte, 2)
-	if _, err := io.ReadFull(conn, resp); err != nil || resp[1] != 0x00 {
+	if _, err := io.ReadFull(conn, resp); err != nil || resp[0] != 0x05 {
 		return errors.New("socks5 upstream negotiation rejected")
 	}
-	req := []byte{0x05, 0x01, 0x00, 0x03, byte(len(host))}
-	req = append(req, []byte(host)...)
+	switch resp[1] {
+	case 0x00:
+		// No authentication required.
+	case 0x02:
+		authReq := make([]byte, 0, 3+len(h.opts.Username)+len(h.opts.Password))
+		authReq = append(authReq, 0x01, byte(len(h.opts.Username)))
+		authReq = append(authReq, []byte(h.opts.Username)...)
+		authReq = append(authReq, byte(len(h.opts.Password)))
+		authReq = append(authReq, []byte(h.opts.Password)...)
+		if _, err := conn.Write(authReq); err != nil {
+			return err
+		}
+		authResp := make([]byte, 2)
+		if _, err := io.ReadFull(conn, authResp); err != nil || authResp[1] != 0x00 {
+			return errors.New("socks5 upstream authentication failed")
+		}
+	default:
+		return fmt.Errorf("socks5 upstream rejected auth methods (0x%02x)", resp[1])
+	}
+
+	req := make([]byte, 0, 10+len(host))
+	if ip := net.ParseIP(host); ip != nil {
+		if ip4 := ip.To4(); ip4 != nil {
+			req = append(req, 0x05, 0x01, 0x00, 0x01)
+			req = append(req, ip4...)
+		} else {
+			req = append(req, 0x05, 0x01, 0x00, 0x04)
+			req = append(req, ip.To16()...)
+		}
+	} else {
+		req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(host)))
+		req = append(req, []byte(host)...)
+	}
 	portBytes := make([]byte, 2)
 	binary.BigEndian.PutUint16(portBytes, uint16(port))
 	req = append(req, portBytes...)

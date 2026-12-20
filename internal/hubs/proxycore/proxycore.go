@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"sync"
-	"time"
 
 	"nknot/internal/config"
 	"nknot/internal/hub"
@@ -81,16 +80,10 @@ func (h *Hub) Stop() error {
 	return nil
 }
 
-// Dial delegates transport creation to nextHub when chained so protocols can be stacked
-// (for example WireGuard -> VLESS Reality -> Direct or Trojan -> Shadowsocks -> Direct).
-func (h *Hub) Dial(ctx context.Context, network, address string) (net.Conn, error) {
-	h.mu.RLock()
-	next := h.next
-	h.mu.RUnlock()
-
-	if next != nil {
-		return next.Dial(ctx, network, address)
-	}
-	d := net.Dialer{Timeout: 15 * time.Second}
-	return d.DialContext(ctx, network, address)
+// Dial fails closed instead of silently bypassing encryption when sing-box/xray-core is not
+// yet compiled into go.mod.
+// Integration point: dial the remote server strictly via h.next (previous layer / underlay)
+// and run the protocol handshake on top of that net.Conn.
+func (h *Hub) Dial(_ context.Context, _, _ string) (net.Conn, error) {
+	return nil, fmt.Errorf("%s hub %q cannot pass traffic yet: Go protocol engine (sing-box / xray-core) is not compiled into this build (failing closed to prevent unencrypted leak)", h.proto, h.id)
 }

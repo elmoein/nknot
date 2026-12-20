@@ -101,11 +101,20 @@ func (h *Hub) Stop() error {
 
 func (h *Hub) Dial(ctx context.Context, network, address string) (net.Conn, error) {
 	h.mu.RLock()
-	next := h.next
+	underlay := h.next
 	h.mu.RUnlock()
-	if next != nil {
-		return next.Dial(ctx, network, address)
+
+	target := address
+	if h.opts.TargetAddress != "" {
+		target = h.opts.TargetAddress
 	}
-	d := net.Dialer{Timeout: time.Duration(h.opts.TimeoutSeconds) * time.Second}
-	return d.DialContext(ctx, network, address)
+	if underlay != nil {
+		return underlay.Dial(ctx, network, target)
+	}
+	timeout := time.Duration(h.opts.TimeoutSeconds) * time.Second
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	d := net.Dialer{Timeout: timeout}
+	return d.DialContext(ctx, network, target)
 }
