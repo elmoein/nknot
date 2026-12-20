@@ -98,19 +98,22 @@ clean:
     {
       path: 'README.md',
       language: 'markdown',
-      summary: 'Quickstart build instructions for macOS, Linux, Windows, and Android.',
+      summary: 'Project perspective, Hub architecture guide, usage instructions, and cross-platform build docs.',
       content: `# Nknot Daemon (\`nknotd\`)
 
-Cross-platform, userspace, Hub-based modular proxy and tunneling engine generated from Nknot Studio.
+Cross-platform, userspace, Hub-based modular proxy and tunneling engine generated from **Nknot Studio**.
 
 Active topology: **${doc.name}** (${doc.hubs.length} Hubs)
 
-## Key Properties
-- Zero OS-specific side effects (no \`iptables\`, no \`ip route\`, no \`/etc/resolv.conf\` modifications).
-- Strictly OS-agnostic core hubs ready for **macOS** (primary), **Linux**, **Windows**, and **Android** (\`gomobile\`).
-- In-memory \`net.Conn\` chaining via \`nextHub.Dial()\` with zero extra local port hops.
-- Independent optional inbound listeners on any intermediate Hub.
-- Graceful \`context.Context\` shutdown across all listeners and connections.
+## Project Perspective
+
+Instead of monolithic VPN profiles that modify host routes or stack local proxy ports, Nknot implements every protocol as an isolated, chainable **Hub**. Hubs pass streams directly to one another in memory via \`nextHub.Dial()\`, keeping the host OS clean and letting any intermediate Hub expose its own optional listener port.
+
+- **Zero OS side effects:** No \`iptables\`, no \`ip route\`, and no \`/etc/resolv.conf\` modifications.
+- **Strictly OS-agnostic core:** Ready to compile natively on **macOS** (primary), **Linux**, **Windows**, and **Android** (\`gomobile\`).
+- **In-memory chaining:** Zero extra loopback hops between stacked protocols.
+- **Independent intermediate listeners:** Clients can enter at any Hub with a configured \`listen\` address and exit through its downstream chain.
+- **Graceful shutdown:** All listeners and active connections honor \`context.Context\` cancellation.
 
 ## Quickstart (macOS Apple Silicon)
 
@@ -120,6 +123,18 @@ make test
 make build-darwin-arm64
 ./dist/nknotd-darwin-arm64 -config configs/topology.nknot
 \`\`\`
+
+Use \`make build-darwin-amd64\` on Intel Macs, or \`make run\` to launch directly via \`go run\`.
+
+## Using Custom Topologies
+
+Pass any \`.nknot\` JSON file exported from Nknot Studio using \`-config\`:
+
+\`\`\`bash
+./dist/nknotd-darwin-arm64 -config /path/to/my-topology.nknot
+\`\`\`
+
+Every topology is validated with DFS cycle detection and duplicate listener checks before any socket is bound.
 
 ## Control API
 
@@ -133,11 +148,18 @@ Default listen address: \`${doc.api.listen}\`
 ## Cross-Compilation
 
 \`\`\`bash
-make build-darwin     # macOS arm64 & amd64
-make build-linux      # Linux amd64 & arm64
-make build-windows    # Windows amd64 & arm64
+make build-darwin      # macOS arm64 & amd64
+make build-linux       # Linux amd64 & arm64
+make build-windows     # Windows amd64 & arm64
 make build-android-aar # Android AAR via gomobile
 \`\`\`
+
+## GitHub Actions (Test & Release)
+
+This project includes two ready-to-use workflows under \`.github/workflows/\`:
+
+- **\`test.yml\`** — Runs \`go vet\`, \`go test -race -v ./...\`, and verifies cross-compilation across macOS, Linux, and Windows on every push and pull request.
+- **\`release.yml\`** — Triggered on \`v*\` tags (e.g., \`git tag v0.1.0 && git push origin v0.1.0\`). Builds stripped binaries for all desktop/server targets, packages archives with SHA-256 checksums, and publishes a GitHub Release.
 `,
     },
     {
@@ -2056,6 +2078,215 @@ func TestSocks5ForwarderDirectChain(t *testing.T) {
       language: 'yaml',
       summary: 'Declarative YAML projection of the active Nknot topology.',
       content: yamlConfig,
+    },
+    {
+      path: '.github/workflows/test.yml',
+      language: 'yaml',
+      summary: 'GitHub Actions workflow running Go vet, race tests, and cross-compile verification.',
+      content: `name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test & Vet (\${{ matrix.os }})
+    runs-on: \${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: false
+
+      - name: Download dependencies
+        run: go mod tidy
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit and integration tests
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            go test -v ./...
+          else
+            go test -race -v ./...
+          fi
+
+  cross-compile:
+    name: Cross-compile Matrix
+    runs-on: ubuntu-latest
+    needs: test
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: false
+
+      - name: Download dependencies
+        run: go mod tidy
+
+      - name: Build macOS, Linux, and Windows targets
+        run: make all
+`,
+    },
+    {
+      path: '.github/workflows/release.yml',
+      language: 'yaml',
+      summary: 'GitHub Actions workflow publishing checksummed cross-platform nknotd binaries on v* tags.',
+      content: `name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build \${{ matrix.goos }}/\${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+            ext: ''
+          - goos: darwin
+            goarch: amd64
+            ext: ''
+          - goos: linux
+            goarch: amd64
+            ext: ''
+          - goos: linux
+            goarch: arm64
+            ext: ''
+          - goos: windows
+            goarch: amd64
+            ext: '.exe'
+          - goos: windows
+            goarch: arm64
+            ext: '.exe'
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version tag
+        id: version
+        shell: bash
+        run: |
+          if [ "\${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="\${{ inputs.tag }}"
+          else
+            TAG="\${GITHUB_REF_NAME}"
+          fi
+          echo "tag=\${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: false
+
+      - name: Download dependencies
+        run: go mod tidy
+
+      - name: Build binary
+        env:
+          CGO_ENABLED: '0'
+          GOOS: \${{ matrix.goos }}
+          GOARCH: \${{ matrix.goarch }}
+        run: |
+          mkdir -p dist
+          go build -trimpath \\
+            -ldflags "-s -w -X main.version=\${{ steps.version.outputs.tag }}" \\
+            -o "dist/nknotd-\${{ matrix.goos }}-\${{ matrix.goarch }}\${{ matrix.ext }}" \\
+            ./cmd/nknotd
+
+      - name: Package archive and checksum
+        shell: bash
+        run: |
+          BASE="nknotd-\${{ steps.version.outputs.tag }}-\${{ matrix.goos }}-\${{ matrix.goarch }}"
+          if [ "\${{ matrix.goos }}" = "windows" ]; then
+            (cd dist && zip -q "../\${BASE}.zip" "nknotd-\${{ matrix.goos }}-\${{ matrix.goarch }}.exe")
+            sha256sum "\${BASE}.zip" > "\${BASE}.zip.sha256"
+          else
+            tar -czf "\${BASE}.tar.gz" -C dist "nknotd-\${{ matrix.goos }}-\${{ matrix.goarch }}"
+            sha256sum "\${BASE}.tar.gz" > "\${BASE}.tar.gz.sha256"
+          fi
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: nknotd-\${{ matrix.goos }}-\${{ matrix.goarch }}
+          path: |
+            nknotd-*.tar.gz
+            nknotd-*.tar.gz.sha256
+            nknotd-*.zip
+            nknotd-*.zip.sha256
+
+  publish:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Resolve version tag
+        id: version
+        shell: bash
+        run: |
+          if [ "\${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="\${{ inputs.tag }}"
+          else
+            TAG="\${GITHUB_REF_NAME}"
+          fi
+          echo "tag=\${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: \${{ steps.version.outputs.tag }}
+          name: nknotd \${{ steps.version.outputs.tag }}
+          generate_release_notes: true
+          files: release-assets/*
+`,
     },
   ];
 
