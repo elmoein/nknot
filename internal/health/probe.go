@@ -47,6 +47,19 @@ func Probe(ctx context.Context, h store.HubRecord, running bool) Result {
 
 	switch h.Type {
 	case "vless", "vmess", "shadowsocks", "trojan":
+		if running && strings.TrimSpace(h.Listen) != "" {
+			target := localDialTarget(h.Listen)
+			ms, err := socks5ConnectProbe(probeCtx, target, "", "", defaultProbeHost, defaultProbePort)
+			if err != nil {
+				res.Status = "fail"
+				res.Message = fmt.Sprintf("%s via %s failed: %v", strings.ToUpper(h.Type), target, err)
+				return res
+			}
+			res.Status = "ok"
+			res.LatencyMs = ms
+			res.Message = fmt.Sprintf("%s CONNECT %s:%d OK (%s)", strings.ToUpper(h.Type), defaultProbeHost, defaultProbePort, formatMs(ms))
+			return res
+		}
 		var cfg struct {
 			Server string `json:"server"`
 			Port   int    `json:"port"`
@@ -64,10 +77,9 @@ func Probe(ctx context.Context, h store.HubRecord, running bool) Result {
 			res.Message = fmt.Sprintf("TCP connect failed: %v", err)
 			return res
 		}
-		// Honest status: TCP port answered, but protocol engine handshake is not yet implemented in Go core.
 		res.Status = "warn"
 		res.LatencyMs = ms
-		res.Message = fmt.Sprintf("Server TCP reachable (%s), but %s protocol engine is a passthrough stub (no handshake verified).", formatMs(ms), strings.ToUpper(h.Type))
+		res.Message = fmt.Sprintf("Server TCP reachable (%s). Start engine with sing-box and set a local access port to verify %s end-to-end.", formatMs(ms), strings.ToUpper(h.Type))
 		return res
 
 	case "ssh":
@@ -107,6 +119,19 @@ func Probe(ctx context.Context, h store.HubRecord, running bool) Result {
 		return res
 
 	case "wireguard":
+		if running && strings.TrimSpace(h.Listen) != "" {
+			target := localDialTarget(h.Listen)
+			ms, err := socks5ConnectProbe(probeCtx, target, "", "", defaultProbeHost, defaultProbePort)
+			if err != nil {
+				res.Status = "fail"
+				res.Message = fmt.Sprintf("WireGuard via %s failed: %v", target, err)
+				return res
+			}
+			res.Status = "ok"
+			res.LatencyMs = ms
+			res.Message = fmt.Sprintf("WireGuard CONNECT %s:%d OK (%s)", defaultProbeHost, defaultProbePort, formatMs(ms))
+			return res
+		}
 		var cfg struct {
 			PrivateKey    string `json:"privateKey"`
 			PeerPublicKey string `json:"peerPublicKey"`
@@ -142,11 +167,9 @@ func Probe(ctx context.Context, h store.HubRecord, running bool) Result {
 			return res
 		}
 		ms := time.Since(start).Milliseconds()
-		// IMPORTANT: net.Dial("udp") never sends packets and must NOT be reported as green "OK".
-		// The userspace wireguard-go netstack tunnel is not wired yet, so no real handshake is possible.
 		res.Status = "warn"
 		res.LatencyMs = ms
-		res.Message = fmt.Sprintf("Keys valid & DNS resolved (%s -> %s), but WireGuard tunnel handshake is not wired in the Go engine yet (no UDP packets verified).", ips[0], formatMs(ms))
+		res.Message = fmt.Sprintf("Keys valid & DNS resolved (%s -> %s). Start engine with sing-box and set a local access port to verify WireGuard tunnel traffic.", ips[0], formatMs(ms))
 		return res
 
 	case "socks5":

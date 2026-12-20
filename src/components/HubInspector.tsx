@@ -160,10 +160,8 @@ export function HubInspector({
             </div>
           ) : null}
           {isStubbedEngine ? (
-            <p className="pt-1.5 border-t border-slate-200 dark:border-slate-800 text-[11px] text-amber-700 dark:text-amber-400">
-              {hub.type === 'wireguard'
-                ? 'Engine notice: wireguard-go netstack is not linked in this build yet, so this Hub fails closed instead of leaking plaintext traffic.'
-                : `Engine notice: ${meta.shortName} Go engine (sing-box / xray-core) is not linked in this build yet, so this Hub fails closed instead of leaking plaintext traffic.`}
+            <p className="pt-1.5 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+              Runs on the updatable <code className="font-mono">sing-box</code> core (manage or update in <span className="font-medium text-slate-700 dark:text-slate-300">Config → sing-box Core</span>).
             </p>
           ) : null}
         </section>

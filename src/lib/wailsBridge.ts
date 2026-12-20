@@ -29,6 +29,16 @@ export interface WailsFilePayload {
   cancelled: boolean;
 }
 
+export interface WailsCoreInfo {
+  installed: boolean;
+  path: string;
+  version: string;
+  binDir: string;
+  running: boolean;
+  error: string;
+  logs: string;
+}
+
 interface WailsGoBindings {
   main?: {
     App?: {
@@ -50,6 +60,9 @@ interface WailsGoBindings {
       ImportChainYAML: () => Promise<WailsFilePayload>;
       OpenTextFile: (title: string, pattern: string) => Promise<WailsFilePayload>;
       SaveTextFile: (suggestedName: string, content: string) => Promise<string>;
+      GetCoreInfo: () => Promise<WailsCoreInfo>;
+      UpdateSingBoxCore: () => Promise<WailsCoreInfo>;
+      ExportSingBoxConfig: () => Promise<string>;
     };
   };
 }
@@ -175,4 +188,26 @@ export async function wailsProbeAllHubs(): Promise<HubProbeResult[]> {
     throw new Error('Live Hub checks run inside the Wails desktop app (browsers cannot open raw TCP/UDP sockets).');
   }
   return app.ProbeAllHubs();
+}
+
+export async function wailsGetCoreInfo(): Promise<WailsCoreInfo | null> {
+  const app = getApp();
+  if (!app) return null;
+  return app.GetCoreInfo();
+}
+
+export async function wailsUpdateSingBoxCore(): Promise<WailsCoreInfo> {
+  const app = getApp();
+  if (!app) {
+    throw new Error('Installing or updating sing-box runs inside the Wails desktop app.');
+  }
+  return app.UpdateSingBoxCore();
+}
+
+export async function wailsExportSingBoxConfig(): Promise<string> {
+  const app = getApp();
+  if (!app) {
+    throw new Error('Generated sing-box config preview is available inside the Wails desktop app.');
+  }
+  return app.ExportSingBoxConfig();
 }

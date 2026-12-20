@@ -15,6 +15,7 @@ import (
 	"nknot/internal/health"
 	"nknot/internal/hub"
 	"nknot/internal/hubs/registry"
+	"nknot/internal/singbox"
 	"nknot/internal/store"
 )
 
@@ -36,25 +37,30 @@ type FilePayload struct {
 // App exposes native Go methods directly to the Wails WebView frontend.
 // All state is synchronized automatically with ~/.nknot/ (nknot.config, hubs/, chains/).
 type App struct {
-	ctx       context.Context
-	mu        sync.Mutex
-	manager   *hub.Manager
-	store     *store.Store
-	runCancel context.CancelFunc
-	running   bool
-	lastError string
+	ctx        context.Context
+	mu         sync.Mutex
+	manager    *hub.Manager
+	store      *store.Store
+	runner     *singbox.Runner
+	runCancel  context.CancelFunc
+	running    bool
+	engineMode string
+	lastError  string
 }
 
 // NewApp constructs the Wails application backend and initializes ~/.nknot/.
 func NewApp() *App {
 	baseDir, err := store.DefaultBaseDir()
 	var st *store.Store
+	var runner *singbox.Runner
 	if err == nil {
 		st, err = store.New(baseDir)
+		runner = singbox.NewRunner(baseDir)
 	}
 	app := &App{
 		manager: hub.NewManager(registry.BuildHub),
 		store:   st,
+		runner:  runner,
 	}
 	if err != nil {
 		app.lastError = err.Error()
@@ -85,7 +91,61 @@ func (a *App) requireStore() (*store.Store, error) {
 		return nil, err
 	}
 	a.store = st
+	if a.runner == nil {
+		a.runner = singbox.NewRunner(baseDir)
+	}
 	return st, nil
+}
+
+func (a *App) requireRunner() (*singbox.Runner, error) {
+	if a.runner != nil {
+		return a.runner, nil
+	}
+	st, err := a.requireStore()
+	if err != nil {
+		return nil, err
+	}
+	a.runner = singbox.NewRunner(st.BaseDir())
+	return a.runner, nil
+}
+
+// GetCoreInfo reports whether the updatable sing-box core binary is installed and running.
+func (a *App) GetCoreInfo() singbox.CoreInfo {
+	runner, err := a.requireRunner()
+	if err != nil {
+		return singbox.CoreInfo{Error: err.Error()}
+	}
+	return runner.Detect()
+}
+
+// UpdateSingBoxCore downloads or updates the latest official sing-box binary into ~/.nknot/bin/.
+func (a *App) UpdateSingBoxCore() (singbox.CoreInfo, error) {
+	runner, err := a.requireRunner()
+	if err != nil {
+		return singbox.CoreInfo{}, err
+	}
+	baseCtx := a.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	return runner.InstallOrUpdate(baseCtx)
+}
+
+// ExportSingBoxConfig returns the compiled layered sing-box JSON for the active chains.
+func (a *App) ExportSingBoxConfig() (string, error) {
+	st, err := a.requireStore()
+	if err != nil {
+		return "", err
+	}
+	cfg, err := st.CompileActiveConfig()
+	if err != nil {
+		return "", err
+	}
+	raw, err := singbox.CompileJSON(cfg)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
 }
 
 // GetPlatform returns the host OS and architecture (e.g., "darwin/arm64").
@@ -193,7 +253,8 @@ func (a *App) SetChainActive(chainID string, active bool) error {
 	return st.SaveChain(*target)
 }
 
-// StartEngine compiles all active chains from ~/.nknot/ and applies them in-process.
+// StartEngine compiles active chains from ~/.nknot/ and runs them via the updatable
+// sing-box core (when installed or required) or the built-in Go hub engine.
 func (a *App) StartEngine() error {
 	st, err := a.requireStore()
 	if err != nil {
@@ -211,20 +272,59 @@ func (a *App) StartEngine() error {
 		return err
 	}
 
+	runner, err := a.requireRunner()
+	if err != nil {
+		a.setError(err)
+		return err
+	}
+	coreInfo := runner.Detect()
+	useSingBox := singbox.RequiresSingBox(cfg) || coreInfo.Installed
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if a.runCancel == nil {
-		baseCtx := a.ctx
-		if baseCtx == nil {
-			baseCtx = context.Background()
+	baseCtx := a.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+
+	if useSingBox {
+		if !coreInfo.Installed {
+			err := errors.New("sing-box core is not installed yet. Open Config -> Install / Update sing-box (or run: brew install sing-box)")
+			a.lastError = err.Error()
+			return err
 		}
+		sbJSON, err := singbox.CompileJSON(cfg)
+		if err != nil {
+			a.lastError = err.Error()
+			return err
+		}
+		if a.runCancel != nil {
+			a.runCancel()
+			a.runCancel = nil
+		}
+		_ = a.manager.StopAll()
+		if err := runner.Start(baseCtx, sbJSON); err != nil {
+			a.running = false
+			a.engineMode = ""
+			a.lastError = err.Error()
+			return err
+		}
+		a.running = true
+		a.engineMode = "sing-box"
+		a.lastError = ""
+		return nil
+	}
+
+	_ = runner.Stop()
+	if a.runCancel == nil {
 		ctx, cancel := context.WithCancel(baseCtx)
 		a.runCancel = cancel
 		if err := a.manager.Apply(ctx, cfg); err != nil {
 			cancel()
 			a.runCancel = nil
 			a.running = false
+			a.engineMode = ""
 			a.lastError = err.Error()
 			return err
 		}
@@ -236,30 +336,44 @@ func (a *App) StartEngine() error {
 	}
 
 	a.running = true
+	a.engineMode = "builtin"
 	a.lastError = ""
 	return nil
 }
 
-// StopEngine gracefully shuts down every active listener and Hub connection.
+// StopEngine gracefully shuts down the active sing-box process and any built-in Hub listeners.
 func (a *App) StopEngine() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	if a.runner != nil {
+		_ = a.runner.Stop()
+	}
 	if a.runCancel != nil {
 		a.runCancel()
 		a.runCancel = nil
 	}
 	a.running = false
+	a.engineMode = ""
 	a.lastError = ""
 	return a.manager.StopAll()
 }
 
-// GetEngineStatus returns whether the in-process Hub engine is active plus per-Hub counters.
+// GetEngineStatus returns whether the Hub engine (sing-box or built-in) is active plus per-Hub counters.
 func (a *App) GetEngineStatus() EngineStatus {
 	a.mu.Lock()
 	running := a.running
+	mode := a.engineMode
 	lastErr := a.lastError
 	a.mu.Unlock()
+
+	if mode == "sing-box" && a.runner != nil {
+		info := a.runner.Detect()
+		running = info.Running
+		if !running && info.Error != "" {
+			lastErr = info.Error
+		}
+	}
 
 	return EngineStatus{
 		Running: running,
@@ -275,6 +389,9 @@ func (a *App) ProbeHub(hubJSON string) (health.Result, error) {
 		return health.Result{}, fmt.Errorf("decode hub: %w", err)
 	}
 	_, running := a.manager.Get(rec.ID)
+	if a.runner != nil && a.runner.IsRunning() {
+		running = true
+	}
 	baseCtx := a.ctx
 	if baseCtx == nil {
 		baseCtx = context.Background()
@@ -292,8 +409,13 @@ func (a *App) ProbeAllHubs() ([]health.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	sbRunning := a.runner != nil && a.runner.IsRunning()
 	runningIDs := make(map[string]bool, len(snap.Hubs))
 	for _, h := range snap.Hubs {
+		if sbRunning {
+			runningIDs[h.ID] = true
+			continue
+		}
 		if _, ok := a.manager.Get(h.ID); ok {
 			runningIDs[h.ID] = true
 		}

@@ -360,14 +360,12 @@ export function validateTopology(doc: NknotDocument): ValidationReport {
     }
     if (STUBBED_PROTOCOLS.has(hub.type)) {
       issues.push({
-        id: `engine-stub-${hub.id}`,
-        severity: 'warning',
+        id: `engine-core-${hub.id}`,
+        severity: 'info',
         code: 'ENGINE_STUB',
-        message: `${hub.type.toUpperCase()} Go engine not linked yet`,
+        message: `${hub.type.toUpperCase()} runs on sing-box core`,
         detail:
-          hub.type === 'wireguard'
-            ? 'This build fails closed for WireGuard instead of leaking plaintext traffic until wireguard-go netstack is compiled into go.mod.'
-            : `This build fails closed for ${hub.type.toUpperCase()} instead of leaking plaintext traffic until sing-box / xray-core is compiled into go.mod.`,
+          'Install or update the external sing-box binary from Config -> sing-box Core (or run brew install sing-box). Nknot compiles this layer using sing-box detour rules.',
         hubIds: [hub.id],
       });
     }
