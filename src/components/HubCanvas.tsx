@@ -1,14 +1,18 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  ClipboardPaste,
+  Copy,
   FolderOpen,
   Maximize2,
   Monitor,
   Moon,
   Plus,
+  QrCode,
   Redo2,
   Route,
   Save,
+  Share2,
   Sun,
   Trash2,
   Undo2,
@@ -18,6 +22,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TOPOLOGY_PRESETS } from '../lib/presets';
 import { PROTOCOL_MAP, getProtocolSummaryLine } from '../lib/protocols';
+import { SHAREABLE_HUB_TYPES } from '../lib/shareUri';
 import { buildEdges } from '../lib/validator';
 import type {
   GraphEdge,
@@ -56,6 +61,11 @@ interface HubCanvasProps {
   onTraceFrom: (hubId: string | null) => void;
   onOpenFile: () => void;
   onSaveFile: () => void;
+  onOpenImportUri: () => void;
+  onCopyShareUri: (hubId: string) => void;
+  onOpenShareQr: (hubId: string) => void;
+  onDuplicateHub: (hubId: string) => void;
+  onDeleteHub: (hubId: string) => void;
   onLoadPreset: (presetId: string) => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -94,6 +104,11 @@ export function HubCanvas({
   onTraceFrom,
   onOpenFile,
   onSaveFile,
+  onOpenImportUri,
+  onCopyShareUri,
+  onOpenShareQr,
+  onDuplicateHub,
+  onDeleteHub,
   onLoadPreset,
   onUndo,
   onRedo,
@@ -104,6 +119,11 @@ export function HubCanvas({
   const containerRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<ViewState>({ x: 40, y: 20, scale: 1 });
   const [presetsOpen, setPresetsOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    hubId: string;
+    x: number;
+    y: number;
+  } | null>(null);
 
   const [dragNode, setDragNode] = useState<{
     id: string;
@@ -264,6 +284,16 @@ export function HubCanvas({
           >
             <Save className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Save{activeFileName ? ` ${activeFileName}` : ' .nknot'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenImportUri}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+            title="Import v2rayN share URIs, Base64 subscription, or WireGuard .conf"
+          >
+            <ClipboardPaste className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Import URI</span>
           </button>
 
           <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-1 shrink-0" />
@@ -706,6 +736,17 @@ export function HubCanvas({
                     moved: false,
                   });
                 }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onSelectHub(hub.id);
+                  onSelectEdge(null);
+                  setContextMenu({
+                    hubId: hub.id,
+                    x: Math.min(e.clientX, window.innerWidth - 210),
+                    y: Math.min(e.clientY, window.innerHeight - 220),
+                  });
+                }}
                 onMouseUp={(e) => {
                   if (connecting && connecting.fromId !== hub.id) {
                     e.stopPropagation();
@@ -802,6 +843,101 @@ export function HubCanvas({
             );
           })}
         </div>
+
+        {/* Right-click Hub Context Menu */}
+        {contextMenu ? (() => {
+          const ctxHub = hubMap.get(contextMenu.hubId);
+          if (!ctxHub) return null;
+          const canShare = SHAREABLE_HUB_TYPES.has(ctxHub.type);
+          return (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setContextMenu(null)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setContextMenu(null);
+                }}
+                aria-hidden="true"
+              />
+              <div
+                role="menu"
+                aria-label={`Actions for ${ctxHub.label}`}
+                style={{ top: contextMenu.y, left: contextMenu.x }}
+                className="fixed z-50 w-48 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg p-1 text-xs"
+              >
+                <div className="px-2.5 py-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800 truncate">
+                  {ctxHub.id}
+                </div>
+                {canShare ? (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onCopyShareUri(ctxHub.id);
+                        setContextMenu(null);
+                      }}
+                      className="w-full mt-1 px-2.5 py-1.5 rounded-md flex items-center gap-2 text-left text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                      <span>{ctxHub.type === 'wireguard' ? 'Copy .conf' : 'Copy share URI'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onOpenShareQr(ctxHub.id);
+                        setContextMenu(null);
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-md flex items-center gap-2 text-left text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 cursor-pointer"
+                    >
+                      <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Show QR code</span>
+                    </button>
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                  </>
+                ) : null}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onTraceFrom(ctxHub.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-md flex items-center gap-2 text-left text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Route className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                  <span>Trace route</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onDuplicateHub(ctxHub.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-md flex items-center gap-2 text-left text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                  <span>Clone Hub</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onDeleteHub(ctxHub.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-md flex items-center gap-2 text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Delete Hub</span>
+                </button>
+              </div>
+            </>
+          );
+        })() : null}
       </div>
     </div>
   );

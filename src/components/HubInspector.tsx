@@ -1,5 +1,6 @@
-import { Copy, Plus, Route, Trash2, X } from 'lucide-react';
+import { Copy, Plus, QrCode, Route, Share2, Trash2, X } from 'lucide-react';
 import { PROTOCOL_MAP } from '../lib/protocols';
+import { SHAREABLE_HUB_TYPES } from '../lib/shareUri';
 import { isValidHostPort } from '../lib/validator';
 import type {
   DirectConfig,
@@ -28,6 +29,8 @@ interface HubInspectorProps {
   onDuplicateHub: (id: string) => void;
   onDeleteHub: (id: string) => void;
   onTraceFrom: (id: string) => void;
+  onCopyShareUri: (id: string) => void;
+  onOpenShareQr: (id: string) => void;
 }
 
 const inputCls =
@@ -47,6 +50,8 @@ export function HubInspector({
   onDuplicateHub,
   onDeleteHub,
   onTraceFrom,
+  onCopyShareUri,
+  onOpenShareQr,
 }: HubInspectorProps) {
   if (!hub) {
     return null;
@@ -184,6 +189,38 @@ export function HubInspector({
           </h3>
           {renderProtocolForm(hub, otherHubs, (nextCfg) => onUpdateConfig(hub.id, nextCfg))}
         </section>
+
+        {/* Share URI & QR Export */}
+        {SHAREABLE_HUB_TYPES.has(hub.type) ? (
+          <section className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              Share &amp; Export
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {hub.type === 'wireguard'
+                ? 'Copy as WireGuard .conf or show a scannable QR code.'
+                : 'Compatible with v2rayN, v2rayNG, and Shadowrocket.'}
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => onCopyShareUri(hub.id)}
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-md cursor-pointer whitespace-nowrap"
+              >
+                <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{hub.type === 'wireguard' ? 'Copy .conf' : 'Copy URI'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenShareQr(hub.id)}
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-900 hover:bg-blue-50 dark:hover:bg-blue-950/50 rounded-md cursor-pointer whitespace-nowrap"
+              >
+                <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>QR Code</span>
+              </button>
+            </div>
+          </section>
+        ) : null}
       </div>
 
       {/* Footer Actions */}

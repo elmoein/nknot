@@ -1,0 +1,72 @@
+# Nknot declarative topology configuration
+# Generated: 2026-12-20T09:48:29.844Z
+name: macos-multi-hop
+api:
+  listen: "127.0.0.1:9090"
+  transport: tcp
+  unix_socket: /tmp/nknotd.sock
+
+hubs:
+  - id: entry-socks
+    type: socks5
+    listen: "0.0.0.0:1080"
+    next: wg-tunnel
+    config:
+      mode: inbound
+      upstream_server: ""
+      upstream_port: 1080
+      username: ""
+      password: ""
+      allow_udp: true
+
+  - id: entry-http
+    type: http
+    listen: "127.0.0.1:8080"
+    next: wg-tunnel
+    config:
+      mode: inbound
+      upstream_server: ""
+      upstream_port: 8080
+      username: ""
+      password: ""
+      use_tls: false
+
+  - id: wg-tunnel
+    type: wireguard
+    listen: "127.0.0.1:1081"
+    next: vless-relay
+    config:
+      private_key: REPLACE_WITH_PRIVATE_KEY
+      address: 10.0.0.2/32
+      dns: 1.1.1.1
+      mtu: 1420
+      peer_public_key: REPLACE_WITH_PEER_PUBLIC_KEY
+      preshared_key: ""
+      endpoint: "198.51.100.10:51820"
+      allowed_ips: 0.0.0.0/0
+      persistent_keepalive: 25
+
+  - id: vless-relay
+    type: vless
+    listen: "127.0.0.1:1082"
+    next: exit-direct
+    config:
+      server: edge.example.net
+      port: 443
+      uuid: 8f1c9b2e-4d7a-4c3b-9e6f-1a2b3c4d5e6f
+      flow: xtls-rprx-vision
+      security: reality
+      transport: tcp
+      sni: www.cloudflare.com
+      public_key: REPLACE_WITH_REALITY_PUBLIC_KEY
+      short_id: a1b2c3d4
+      fingerprint: chrome
+      path: /vless
+      service_name: vless-grpc
+
+  - id: exit-direct
+    type: direct
+    config:
+      bind_interface: ""
+      timeout_seconds: 15
+      prefer_ipv4: false

@@ -15,8 +15,62 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Type-check & Build
+  go-test:
+    name: Go Test & Vet (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: false
+
+      - name: Tidy modules
+        run: go mod tidy
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit and integration tests
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            go test -v ./...
+          else
+            go test -race -v ./...
+          fi
+
+  go-cross-compile:
+    name: Go Cross-Compile Matrix
+    runs-on: ubuntu-latest
+    needs: go-test
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: false
+
+      - name: Tidy modules
+        run: go mod tidy
+
+      - name: Build macOS, Linux, and Windows binaries
+        run: make all
+
+  studio-build:
+    name: Studio Type-Check & Build
     runs-on: ubuntu-latest
 
     steps:
@@ -42,10 +96,3 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
-
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: nknot-studio-dist
-          path: dist/
-          retention-days: 7

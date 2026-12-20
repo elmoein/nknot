@@ -5,11 +5,14 @@ import { DaemonExportView } from './components/DaemonExportView';
 import { HubCanvas } from './components/HubCanvas';
 import { HubInspector } from './components/HubInspector';
 import { HubPalette } from './components/HubPalette';
+import { ImportUriModal } from './components/ImportUriModal';
+import { ShareHubModal } from './components/ShareHubModal';
 import { TopBar } from './components/TopBar';
 import { ValidationView } from './components/ValidationView';
 import { generateGoDaemonBundle } from './lib/goGenerator';
 import { TOPOLOGY_PRESETS, createStarterDocument } from './lib/presets';
 import { PROTOCOL_MAP } from './lib/protocols';
+import { exportHubShareUri, type ParsedHubDraft } from './lib/shareUri';
 import {
   clearActiveFileHandle,
   getActiveFileName,
@@ -60,6 +63,8 @@ export default function App() {
   const [traceStartId, setTraceStartId] = useState<string | null>(null);
   const [activeFileName, setActiveFileName] = useState<string | null>(() => getActiveFileName());
   const [isExporting, setIsExporting] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [shareHubId, setShareHubId] = useState<string | null>(null);
 
   const [themePreference, setThemePreference] = useState<ThemePreference>(() => loadThemePreference());
   const [toast, setToast] = useState<{ message: string; kind: 'ok' | 'error' } | null>(null);
@@ -583,6 +588,26 @@ export default function App() {
               onTraceFrom={setTraceStartId}
               onOpenFile={handleOpenFile}
               onSaveFile={handleSaveFile}
+              onOpenImportUri={() => setImportModalOpen(true)}
+              onCopyShareUri={async (id) => {
+                const target = doc.hubs.find((h) => h.id === id);
+                if (!target) return;
+                const res = exportHubShareUri(target);
+                if (!res.supported) {
+                  notify(res.reason ?? 'This Hub cannot be exported as a share URI.', 'error');
+                  return;
+                }
+                try {
+                  await navigator.clipboard.writeText(res.value);
+                  notify(`Copied ${res.formatLabel} for ${target.id}.`);
+                } catch {
+                  setShareHubId(id);
+                  notify('Clipboard blocked — copy directly from the share dialog.', 'error');
+                }
+              }}
+              onOpenShareQr={(id) => setShareHubId(id)}
+              onDuplicateHub={handleDuplicateHub}
+              onDeleteHub={handleDeleteHub}
               onLoadPreset={handleLoadPreset}
               onUndo={handleUndo}
               onRedo={handleRedo}
@@ -603,6 +628,23 @@ export default function App() {
                 setTraceStartId(id);
                 notify(`Tracing chain starting at ${id}`);
               }}
+              onCopyShareUri={async (id) => {
+                const target = doc.hubs.find((h) => h.id === id);
+                if (!target) return;
+                const res = exportHubShareUri(target);
+                if (!res.supported) {
+                  notify(res.reason ?? 'This Hub cannot be exported as a share URI.', 'error');
+                  return;
+                }
+                try {
+                  await navigator.clipboard.writeText(res.value);
+                  notify(`Copied ${res.formatLabel} for ${target.id}.`);
+                } catch {
+                  setShareHubId(id);
+                  notify('Clipboard blocked — copy directly from the share dialog.', 'error');
+                }
+              }}
+              onOpenShareQr={(id) => setShareHubId(id)}
             />
           </>
         ) : null}
@@ -642,6 +684,67 @@ export default function App() {
           />
         ) : null}
       </main>
+
+      {/* Import URI & WireGuard modal */}
+      <ImportUriModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        onNotify={notify}
+        onImport={(items: ParsedHubDraft[]) => {
+          let firstCreatedId = '';
+          commitDoc((prev) => {
+            const existing = [...prev.hubs];
+            const usedIds = new Set(existing.map((h) => h.id));
+            const maxY =
+              existing.length > 0
+                ? Math.max(...existing.map((h) => h.position.y)) + 168
+                : 120;
+            const added: HubNode[] = items.map((item, idx) => {
+              const base =
+                item.type === 'shadowsocks'
+                  ? 'ss'
+                  : item.type === 'wireguard'
+                    ? 'wg'
+                    : item.type;
+              let counter = 1;
+              while (usedIds.has(`${base}-${counter}`)) counter += 1;
+              const id = `${base}-${counter}`;
+              usedIds.add(id);
+              if (idx === 0) firstCreatedId = id;
+              const col = idx % 3;
+              const row = Math.floor(idx / 3);
+              return {
+                id,
+                type: item.type,
+                label: item.label,
+                listen: item.listen,
+                next: '',
+                position: {
+                  x: 80 + col * 300,
+                  y: maxY + row * 152,
+                },
+                config: item.config,
+              };
+            });
+            return { ...prev, hubs: [...existing, ...added] };
+          });
+          if (firstCreatedId) {
+            setSelectedHubId(firstCreatedId);
+            setSelectedEdgeKey(null);
+            setActiveTab('canvas');
+          }
+          notify(
+            `Imported ${items.length} ${items.length === 1 ? 'Hub' : 'Hubs'} onto the canvas.`
+          );
+        }}
+      />
+
+      {/* Share URI & QR Code modal */}
+      <ShareHubModal
+        hub={doc.hubs.find((h) => h.id === shareHubId) ?? null}
+        onClose={() => setShareHubId(null)}
+        onNotify={notify}
+      />
 
       {/* Transient toast confirmation */}
       {toast ? (
